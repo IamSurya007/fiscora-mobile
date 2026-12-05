@@ -72,6 +72,8 @@ class SmsImportService {
     if (await _isDuplicate(txn, existingIds)) return null;
 
     final accountId = await SmsAccountResolver(_accountRepo).resolveAccountId(txn);
+    // The SMS belongs to an account the user removed.
+    if (accountId == null) return null;
     final (:selection, :fromRule) = await categorize(txn);
 
     // A credit card bill payment shows up twice: a debit SMS from the bank and

@@ -2,61 +2,102 @@ import '../repositories/i_account_repository.dart';
 import '../../features/accounts/models/account_model.dart';
 import 'sms_parser_service.dart';
 
-/// Helper service to auto-resolve or auto-create an Account from parsed SMS data.
+/// Picks the account a parsed SMS belongs to.
+///
+/// A new account is created only when the SMS names both the bank and the
+/// user's own account digits ("HDFC Bank (xx1234)"). Anything vaguer goes to
+/// a matching account the user already has, or to one "Unassigned" bucket
+/// the user can sort from the review inbox. Creating an account for every
+/// SMS that mentioned a bank or a masked number produced accounts the user
+/// never had (the payee's account, a masked phone number, a bank merely
+/// named in the text).
 class SmsAccountResolver {
   final IAccountRepository _accountRepo;
 
   SmsAccountResolver(this._accountRepo);
 
-  /// Resolves an account for [sms]. If no matching account exists, auto-creates one.
-  Future<String> resolveAccountId(ParsedSms sms) async {
-    final bank = sms.bankName.isNotEmpty && sms.bankName != 'Bank' ? sms.bankName : 'Bank';
-    final snippet = sms.accountSnippet.isNotEmpty ? sms.accountSnippet : 'xx----';
-    final accName = '$bank ($snippet)';
-    final accId = 'sms_acc_${bank.replaceAll(' ', '_').toLowerCase()}_${snippet.replaceAll('x', '').replaceAll('-', '')}';
+  /// Holds SMS transactions whose account could not be identified. Same id as
+  /// the server's fallback account, so the two merge on sync.
+  static const unassignedId = 'default_bank';
+  static const unassignedName = 'Unassigned (from SMS)';
 
+  /// Stable id of the account an SMS with [bank] and [snippet] would create.
+  static String idFor(String bank, String snippet) =>
+      'sms_acc_${bank.replaceAll(' ', '_').toLowerCase()}_${snippet.replaceAll(RegExp(r'\D'), '')}';
+
+  static final _digitRuns = RegExp(r'\d{3,4}');
+
+  /// Returns the account id for [sms], or null when the SMS belongs to an
+  /// account the user removed (its transactions are then not imported).
+  Future<String?> resolveAccountId(ParsedSms sms) async {
+    final bankKnown = sms.bankName.isNotEmpty && sms.bankName != 'Bank' && sms.bankName != 'Bank Account';
+    final digits = sms.accountSnippet.replaceAll(RegExp(r'\D'), '');
     final accounts = await _accountRepo.getAccounts();
 
-    // 1. The account this SMS would have created (stable across installs).
-    for (final acc in accounts) {
-      if (acc.id == accId) return acc.id;
+    if (bankKnown && digits.isNotEmpty) {
+      final accId = idFor(sms.bankName, sms.accountSnippet);
+      // 1. The account this SMS would have created (stable across installs).
+      if (accounts.any((a) => a.id == accId)) return accId;
+      // The user removed this account: don't bring it back.
+      if (await _accountRepo.isRemoved(accId)) return null;
     }
 
-    // 2. Exact last-4 match wins over a bank-name match, so the second HDFC
-    //    card does not get attributed to the first HDFC account.
-    if (sms.accountSnippet.isNotEmpty) {
-      for (final acc in accounts) {
-        if (acc.name.contains(sms.accountSnippet)) return acc.id;
+    // 2. Same last digits. Some banks mask the same account as xx234 and
+    //    xx1234, so a 3-digit snippet matches the end of a 4-digit one.
+    if (digits.isNotEmpty) {
+      bool sameDigits(Account a) => _digitRuns
+          .allMatches('${a.name} ${a.institution}')
+          .any((m) => m.group(0) == digits || (digits.length == 3 && m.group(0)!.endsWith(digits)));
+      final matches = accounts.where(sameDigits).toList();
+      final sameBank = matches.where((a) => _sameBank(a, sms.bankName)).toList();
+      if (sameBank.length == 1) return sameBank.first.id;
+      if (matches.length == 1 && !bankKnown) return matches.first.id;
+    }
+
+    // 3. Same bank, when the SMS did not reveal the account digits and the
+    //    user has exactly one account there.
+    if (digits.isEmpty && bankKnown) {
+      final sameBank = accounts.where((a) => _sameBank(a, sms.bankName) && a.type == sms.accountType).toList();
+      if (sameBank.length == 1) return sameBank.first.id;
+    }
+
+    // 4. Bank and own digits both known: a genuinely new account.
+    if (bankKnown && digits.isNotEmpty) {
+      final account = Account(
+        id: idFor(sms.bankName, sms.accountSnippet),
+        name: '${sms.bankName} (${sms.accountSnippet})',
+        type: sms.accountType,
+        institution: sms.bankName,
+        currentBalance: 0.0,
+        colorValue: sms.accountType.defaultColor.toARGB32(),
+        createdAt: DateTime.now(),
+      );
+      await _accountRepo.addAccount(account);
+      return account.id;
+    }
+
+    // 5. Not enough to tell: the single Unassigned bucket. If the user removed
+    //    it, use their main account instead so the transaction isn't lost.
+    if (!accounts.any((a) => a.id == unassignedId)) {
+      if (await _accountRepo.isRemoved(unassignedId)) {
+        final main = accounts.where((a) => !a.isCreditCard).firstOrNull;
+        return main?.id;
       }
+      await _accountRepo.addAccount(Account(
+        id: unassignedId,
+        name: unassignedName,
+        type: AccountType.bank_account,
+        currentBalance: 0.0,
+        colorValue: AccountType.other.defaultColor.toARGB32(),
+        createdAt: DateTime.now(),
+      ));
     }
+    return unassignedId;
+  }
 
-    // 3. Same bank, when the SMS did not reveal the last 4 digits.
-    if (sms.accountSnippet.isEmpty &&
-        sms.bankName.isNotEmpty &&
-        sms.bankName != 'Bank' &&
-        sms.bankName != 'Bank Account') {
-      final bankLower = sms.bankName.toLowerCase();
-      for (final acc in accounts) {
-        if (acc.institution.toLowerCase().contains(bankLower) ||
-            acc.name.toLowerCase().contains(bankLower)) {
-          return acc.id;
-        }
-      }
-    }
-
-    // 4. No matching account found — auto-create account from SMS
-
-    final newAccount = Account(
-      id: accId,
-      name: accName,
-      type: sms.accountType,
-      institution: bank,
-      currentBalance: 0.0,
-      colorValue: sms.accountType.defaultColor.value,
-      createdAt: DateTime.now(),
-    );
-
-    await _accountRepo.addAccount(newAccount);
-    return newAccount.id;
+  static bool _sameBank(Account a, String bank) {
+    if (bank.isEmpty || bank == 'Bank') return false;
+    final b = bank.toLowerCase().replaceAll(' bank', '');
+    return a.institution.toLowerCase().contains(b) || a.name.toLowerCase().contains(b);
   }
 }

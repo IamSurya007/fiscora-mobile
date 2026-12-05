@@ -26,6 +26,9 @@ abstract interface class IAccountRepository {
   /// Soft delete or archive account.
   Future<void> deleteAccount(String id);
 
+  /// True if an account with [id] existed and the user deleted it.
+  Future<bool> isRemoved(String id);
+
   /// Seed default accounts if none exist.
   Future<void> seedDefaultAccountsIfNeeded();
 }

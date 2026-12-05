@@ -199,6 +199,12 @@ class IsarAccountRepository implements IAccountRepository {
   }
 
   @override
+  Future<bool> isRemoved(String id) async {
+    final col = _isar.accountCollections.where().clientIdEqualTo(id).findFirst();
+    return col?.isDeleted ?? false;
+  }
+
+  @override
   Future<void> seedDefaultAccountsIfNeeded() async {
     // Accounts should only be created from SMS parsing or manual user creation.
     return;
