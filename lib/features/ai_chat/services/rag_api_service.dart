@@ -74,8 +74,11 @@ class RagApiService {
             Dio(
               BaseOptions(
                 baseUrl: baseUrl,
-                connectTimeout: const Duration(seconds: 45),
-                receiveTimeout: const Duration(seconds: 45),
+                connectTimeout: const Duration(seconds: 20),
+                // The server may try a second AI provider before answering;
+                // timing out first lost the conversation id, so follow-ups
+                // started a new chat with no memory of the previous one.
+                receiveTimeout: const Duration(seconds: 90),
                 contentType: Headers.jsonContentType,
               ),
             );
@@ -174,13 +177,18 @@ class RagApiService {
         userFriendlyMessage = 'Request timed out. Please check your internet connection.';
       } else if (statusCode == 401 || statusCode == 403) {
         userFriendlyMessage = 'Authentication token expired. Please re-login.';
+      } else if (statusCode == 429) {
+        userFriendlyMessage = "You're sending questions too quickly. Please wait a minute and try again.";
+      } else if (statusCode == 400) {
+        userFriendlyMessage = 'Please ask a slightly longer question (3 to 500 characters).';
       } else if (statusCode == 404) {
         userFriendlyMessage = 'This conversation no longer exists.';
       } else if (statusCode != null && statusCode >= 500) {
         userFriendlyMessage = 'Fiscora AI server is currently undergoing maintenance.';
       } else if (e.response?.data is Map &&
           (e.response!.data as Map).containsKey('message')) {
-        userFriendlyMessage = (e.response!.data as Map)['message'].toString();
+        final message = (e.response!.data as Map)['message'];
+        userFriendlyMessage = message is List ? message.join('. ') : message.toString();
       }
 
       throw RagApiException(userFriendlyMessage, statusCode: statusCode);
