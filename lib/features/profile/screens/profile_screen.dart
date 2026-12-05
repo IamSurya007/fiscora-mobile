@@ -235,9 +235,17 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
 
     if (confirmed != true) return;
 
-    // Push local changes first; local data is wiped on sign-out.
-    await SyncEngine.instance.syncNow();
-    final pending = await SyncEngine.instance.pendingOutboxCount();
+    // Push local changes first; local data is wiped on sign-out. Bounded so a
+    // slow or unreachable server can't leave the button doing nothing.
+    var pending = 0;
+    try {
+      await SyncEngine.instance.syncNow().timeout(const Duration(seconds: 15));
+    } catch (e) {
+      debugPrint('Pre-sign-out sync did not finish: $e');
+    }
+    try {
+      pending = await SyncEngine.instance.pendingOutboxCount();
+    } catch (_) {}
     if (pending > 0 && context.mounted) {
       final discard = await showDialog<bool>(
         context: context,

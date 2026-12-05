@@ -226,34 +226,110 @@ class SmsParserService {
     return parsed?.withSource(sender: sender, sentAtMs: sentAtMs);
   }
 
+  /// (bank, sender header codes, whole words that name it in a message body).
+  static const _banks = <(String, List<String>, List<String>)>[
+    ('HDFC Bank', ['HDFCBK', 'HDFCBN', 'HDFCCC', 'HDFC'], ['hdfc']),
+    ('ICICI Bank', ['ICICIB', 'ICICIT', 'ICICI'], ['icici']),
+    ('SBI', ['SBIINB', 'SBIPSG', 'SBICRD', 'SBMSMS', 'CBSSBI', 'ATMSBI', 'SBIUPI', 'SBI'], ['sbi', 'state bank of india']),
+    ('Axis Bank', ['AXISBK', 'AXISCC', 'AXIS'], ['axis bank']),
+    ('Kotak Bank', ['KOTAKB', 'KOTAK'], ['kotak']),
+    ('Paytm', ['PAYTMB', 'PYTM', 'PAYTM'], ['paytm']),
+    ('Amazon Pay', ['AMZNPY', 'AMAZON'], ['amazon pay']),
+    ('Yes Bank', ['YESBNK', 'YESBK'], ['yes bank']),
+    ('IDFC First Bank', ['IDFCFB', 'IDFC'], ['idfc']),
+    ('PNB', ['PNBSMS', 'PNB'], ['pnb', 'punjab national bank']),
+    ('Bank of India', ['BOIIND', 'BOI'], ['bank of india']),
+    ('Union Bank', ['UBOI', 'UNIONB'], ['union bank']),
+    ('Canara Bank', ['CANBNK'], ['canara bank']),
+    ('Central Bank', ['CENTBK'], ['central bank of india']),
+    ('IndusInd Bank', ['INDUSB', 'INDUS'], ['indusind']),
+    ('RBL Bank', ['RBLBNK', 'RBL'], ['rbl bank']),
+    ('Bank of Baroda', ['BOBTXN', 'BOBSMS', 'BOB'], ['bank of baroda']),
+    ('HSBC Bank', ['HSBCIN', 'HSBC'], ['hsbc']),
+    ('Federal Bank', ['FEDBNK', 'FEDFIB'], ['federal bank']),
+    ('AU Small Finance Bank', ['AUBANK', 'AUBNK'], ['au bank', 'au small finance']),
+    ('IDBI Bank', ['IDBIBK', 'IDBI'], ['idbi']),
+    ('OneCard', ['ONECRD', 'ONECARD'], ['onecard']),
+  ];
+
+  /// The 6-letter entity code of a DLT header ("JM-HDFCBK-S" -> "HDFCBK"),
+  /// or the raw sender when it has no prefix.
+  static String senderCode(String sender) {
+    final parts = sender.toUpperCase().trim().split('-');
+    if (parts.length >= 2 && parts[0].length == 2) return parts[1];
+    return parts.first;
+  }
+
+  /// Bank that sent the SMS, from its header alone, or null.
+  static String? bankFromSender(String sender) {
+    final code = senderCode(sender);
+    if (code.isEmpty) return null;
+    for (final (name, codes, _) in _banks) {
+      if (codes.any(code.startsWith)) return name;
+    }
+    return null;
+  }
+
+  /// The sender header decides. Only when it names no bank is the body read,
+  /// and then for whole words: "possibility" is not SBI, and a message from
+  /// one bank that mentions another ("transferred to HDFC a/c") is still the
+  /// sender's.
   static String detectBankName(String sender, String body) {
-    final upperSender = sender.toUpperCase();
-    final lowerBody = body.toLowerCase();
-
-    if (upperSender.contains('HDFC') || lowerBody.contains('hdfc')) return 'HDFC Bank';
-    if (upperSender.contains('ICICI') || lowerBody.contains('icici')) return 'ICICI Bank';
-    if (upperSender.contains('SBI') || lowerBody.contains('sbi')) return 'SBI';
-    if (upperSender.contains('AXIS') || lowerBody.contains('axis')) return 'Axis Bank';
-    if (upperSender.contains('KOTAK') || lowerBody.contains('kotak')) return 'Kotak Bank';
-    if (upperSender.contains('PYTM') || upperSender.contains('PAYTM') || lowerBody.contains('paytm')) return 'Paytm';
-    if (upperSender.contains('GPAY') || lowerBody.contains('gpay') || lowerBody.contains('google pay')) return 'Google Pay';
-    if (upperSender.contains('PHONPE') || lowerBody.contains('phonepe')) return 'PhonePe';
-    if (upperSender.contains('AMAZON') || lowerBody.contains('amazon pay')) return 'Amazon Pay';
-    if (upperSender.contains('YES') || lowerBody.contains('yes bank')) return 'Yes Bank';
-    if (upperSender.contains('IDFC') || lowerBody.contains('idfc')) return 'IDFC First Bank';
-    if (upperSender.contains('PNB') || lowerBody.contains('pnb')) return 'PNB';
-    if (upperSender.contains('BOI') || lowerBody.contains('bank of india')) return 'Bank of India';
-    if (upperSender.contains('UNION') || lowerBody.contains('union bank')) return 'Union Bank';
-    if (upperSender.contains('CANBNK') || lowerBody.contains('canara bank')) return 'Canara Bank';
-    if (upperSender.contains('CENTBK') || lowerBody.contains('central bank')) return 'Central Bank';
-    if (upperSender.contains('INDUS') || lowerBody.contains('indusind')) return 'IndusInd Bank';
-    if (upperSender.contains('RBL') || lowerBody.contains('rbl')) return 'RBL Bank';
-    if (upperSender.contains('BOB') || lowerBody.contains('bank of baroda')) return 'Bank of Baroda';
-    if (upperSender.contains('HSBC') || lowerBody.contains('hsbc')) return 'HSBC Bank';
-    if (upperSender.contains('FED') || lowerBody.contains('federal bank')) return 'Federal Bank';
-    if (upperSender.contains('AUBNK') || lowerBody.contains('au bank')) return 'AU Small Finance Bank';
-
+    final fromSender = bankFromSender(sender);
+    if (fromSender != null) return fromSender;
+    final lower = body.toLowerCase();
+    for (final (name, _, words) in _banks) {
+      if (words.any((w) => RegExp(r'\b' + RegExp.escape(w) + r'\b').hasMatch(lower))) return name;
+    }
     return 'Bank';
+  }
+
+  /// TRAI's "-P" suffix marks promotional headers; they never carry a real
+  /// transaction.
+  static bool isPromotionalSender(String sender) =>
+      RegExp(r'^[A-Z]{2}-[A-Z0-9]{3,8}-P$').hasMatch(sender.toUpperCase().trim());
+
+  static final _maskedDigits = RegExp(
+    r'(?:\b(?:a/c|acct|account|card|ac)\s*(?:no\.?|num\.?|number)?\s*(?:ending(?:\s+(?:in|with))?)?[\s:.\-]*[x*.]*|\bending(?:\s+(?:in|with))?\s*[x*]*|[x*]{2,})([0-9]{3,4})\b',
+    caseSensitive: false,
+  );
+
+  // Words just before a masked number that tie it to something other than
+  // the user's own account. Shared by both directions: phone numbers and
+  // references.
+  static const _notAnAccount =
+      r'mob(?:ile)?(?:\s*no)?|ph(?:one)?(?:\s*no)?|ref(?:erence)?(?:\s*no)?|rrn|upi\s*ref(?:\s*no)?|txn\s*id|utr';
+  // The other party: the payee of a debit, the payer of a credit.
+  static final _payeeBefore = RegExp(
+    '\\b(?:to|beneficiary|benef|payee|in favou?r of|trf to|transfer to|$_notAnAccount)\\W*(?:a/c|acct|account|ac|card)?\\W*(?:no\\.?)?\\W*\$',
+    caseSensitive: false,
+  );
+  static final _payerBefore = RegExp(
+    '\\b(?:from|by|sender|remitter|$_notAnAccount)\\W*(?:a/c|acct|account|ac|card)?\\W*(?:no\\.?)?\\W*\$',
+    caseSensitive: false,
+  );
+  static final _yourBefore = RegExp(r'\byour\W*$', caseSensitive: false);
+  static final _digit = RegExp(r'\d');
+
+  /// Last 3-4 digits of the user's own account or card, as "xx1234", or ''.
+  ///
+  /// Masked numbers also appear for the other side of a transfer ("to A/c
+  /// XX9876" on a debit, "by A/c XX9876" on a credit), for phone numbers
+  /// ("Mob XXXXXX7890") and references. Taking those created accounts the
+  /// user never had. "your A/c" wins; otherwise the first masked number not
+  /// tied to another party.
+  static String extractOwnAccountSnippet(String body, {required bool isDebit}) {
+    final otherParty = isDebit ? _payeeBefore : _payerBefore;
+    String? fallback;
+    for (final m in _maskedDigits.allMatches(body)) {
+      // A longer unmasked run ("a/c 123456789") is not a last-4 mask.
+      if (m.start > 0 && _digit.hasMatch(body[m.start - 1])) continue;
+      final before = body.substring(m.start < 30 ? 0 : m.start - 30, m.start);
+      if (_yourBefore.hasMatch(before)) return 'xx${m.group(1)}';
+      if (otherParty.hasMatch(before)) continue;
+      fallback ??= 'xx${m.group(1)}';
+    }
+    return fallback ?? '';
   }
 
   static AccountType detectAccountType(String body) {
@@ -378,24 +454,7 @@ class SmsParserService {
     // 5. Extract Bank & Account Snippet
     final bankName = detectBankName(sender, body);
     final accType = detectAccountType(body);
-    String snippet = '';
-
-    final snippetPatterns = [
-      RegExp(r'(?:a/c|acct|account|card|ending(?:\s+in)?)\s*(?:no\.?|num\.?|number)?\s*[:\s]*\*?[x*]*([0-9]{3,4})', caseSensitive: false),
-      RegExp(r'[x*]{2,}([0-9]{3,4})', caseSensitive: false),
-      RegExp(r'(?:a/c|acct|account|card)\s*(?:no\.?|num\.?|number)?\s*[:\s]*([0-9]{3,4})', caseSensitive: false),
-    ];
-
-    for (final pat in snippetPatterns) {
-      final match = pat.firstMatch(body);
-      if (match != null) {
-        final digits = match.group(1);
-        if (digits != null && digits.isNotEmpty) {
-          snippet = 'xx$digits';
-          break;
-        }
-      }
-    }
+    final snippet = extractOwnAccountSnippet(body, isDebit: debit);
 
     final accountTitle = snippet.isNotEmpty
         ? '$bankName ($snippet)'
@@ -434,6 +493,7 @@ class SmsParserService {
   static bool _isLikelyTransactionalSender(String sender) {
     final upper = sender.toUpperCase().trim();
     if (upper.isEmpty) return true;
+    if (isPromotionalSender(upper)) return false;
 
     // Long plain phone numbers are usually not bank DLT headers
     if (RegExp(r'^\+?\d{10,}$').hasMatch(upper)) return false;

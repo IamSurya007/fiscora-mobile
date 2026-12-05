@@ -4,6 +4,8 @@ import 'package:intl/intl.dart';
 import '../../../../core/constants/app_colors.dart';
 import '../../../../core/constants/app_text_styles.dart';
 import '../../../../core/constants/app_spacing.dart';
+import '../../../../core/providers/repository_providers.dart';
+import '../../../../core/services/sms_account_resolver.dart';
 import '../../../../core/widgets/transaction_tile.dart';
 import '../../../expenses/screens/add_expense_sheet.dart';
 import '../../../expenses/services/expense_providers.dart';
@@ -70,6 +72,81 @@ class AccountDetailScreen extends ConsumerWidget {
     );
   }
 
+  /// Removes the account. Its transactions are either deleted (an account
+  /// detected from someone else's SMS) or moved to the Unassigned account.
+  /// An SMS-detected account stays removed: later SMS for it are skipped.
+  Future<void> _confirmRemove(BuildContext context, WidgetRef ref, Account live) async {
+    final expenseRepo = ref.read(expenseRepositoryProvider);
+    final accountRepo = ref.read(accountRepositoryProvider);
+    final all = ref.read(expensesStreamProvider).valueOrNull ?? const [];
+    final own = all.where((e) => e.accountId == live.id).toList();
+    final fromSms = live.id.startsWith('sms_acc_') || live.id == SmsAccountResolver.unassignedId;
+    final n = own.length;
+    final txnText = n == 0 ? 'It has no transactions.' : '$n transaction${n == 1 ? '' : 's'} are recorded on it.';
+
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Remove ${live.name}?'),
+        content: Text(
+          '$txnText'
+          '${fromSms ? '\n\nFiscora won\'t create this account from SMS again.' : ''}',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          if (n > 0 && live.id != SmsAccountResolver.unassignedId)
+            TextButton(onPressed: () => Navigator.pop(ctx, 'keep'), child: const Text('Keep transactions')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, 'delete'),
+            child: Text(n > 0 ? 'Delete with transactions' : 'Remove',
+                style: const TextStyle(color: AppColors.expenseRed)),
+          ),
+        ],
+      ),
+    );
+    if (choice == null) return;
+
+    if (choice == 'keep') {
+      // Move them to the Unassigned account so the user can re-file them.
+      final accounts = await accountRepo.getAccounts();
+      String? target = accounts.any((a) => a.id == SmsAccountResolver.unassignedId)
+          ? SmsAccountResolver.unassignedId
+          : null;
+      if (target == null && !await accountRepo.isRemoved(SmsAccountResolver.unassignedId)) {
+        await accountRepo.addAccount(Account(
+          id: SmsAccountResolver.unassignedId,
+          name: SmsAccountResolver.unassignedName,
+          type: AccountType.bank_account,
+          currentBalance: 0,
+          colorValue: AccountType.other.defaultColor.toARGB32(),
+          createdAt: DateTime.now(),
+        ));
+        target = SmsAccountResolver.unassignedId;
+      }
+      target ??= accounts.where((a) => a.id != live.id && !a.isCreditCard).firstOrNull?.id;
+      if (target == null) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Add another account first to move these transactions to.'),
+          ));
+        }
+        return;
+      }
+      for (final e in own) {
+        await expenseRepo.updateExpense(e.copyWith(accountId: target));
+      }
+    } else {
+      for (final e in own) {
+        await expenseRepo.deleteExpense(e.id);
+      }
+    }
+    await accountRepo.deleteAccount(live.id);
+    if (context.mounted) {
+      Navigator.pop(context);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('${live.name} removed')));
+    }
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final allExpensesAsync = ref.watch(expensesStreamProvider);
@@ -106,6 +183,18 @@ class AccountDetailScreen extends ConsumerWidget {
                 builder: (_) => AddEditAccountSheet(account: liveAccount),
               );
             },
+          ),
+          PopupMenuButton<String>(
+            icon: const Icon(Icons.more_vert_rounded, color: AppColors.primaryNavy),
+            onSelected: (v) {
+              if (v == 'remove') _confirmRemove(context, ref, liveAccount);
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(
+                value: 'remove',
+                child: Text('Remove account', style: TextStyle(color: AppColors.expenseRed)),
+              ),
+            ],
           ),
         ],
       ),

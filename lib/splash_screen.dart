@@ -24,12 +24,13 @@ class AuthGate extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final currentUser = FirebaseAuth.instance.currentUser;
     return StreamBuilder<User?>(
       stream: FirebaseAuth.instance.authStateChanges(),
-      initialData: currentUser,
+      initialData: FirebaseAuth.instance.currentUser,
       builder: (context, snapshot) {
-        final user = snapshot.data ?? currentUser;
+        // Only the stream decides: falling back to the user captured when this
+        // widget first built kept the signed-in UI after sign-out.
+        final user = snapshot.data;
         if (user != null) {
           return _AuthenticatedApp(
             key: ValueKey(user.uid),
@@ -67,16 +68,28 @@ void _resetUserScopedProviders(WidgetRef ref) {
 
 /// Signs out and wipes everything this device holds for the user. Sync is
 /// suspended first so a pending debounced sync can't repopulate the database.
+///
+/// Every cleanup step is best-effort and time-boxed: a hung sync, a push
+/// token call without network or a database error must never stop the
+/// Firebase sign-out itself, which is what moves the app to the login screen.
 Future<void> signOutAndClearLocalData(WidgetRef ref) async {
   resetAuthSetup();
-  try {
-    await SyncEngine.instance.suspend();
-  } on StateError {
-    // Sync engine never initialised; nothing to stop.
+  Future<void> step(String name, Future<void> Function() run, {Duration timeout = const Duration(seconds: 5)}) async {
+    try {
+      await run().timeout(timeout);
+    } catch (e) {
+      debugPrint('Sign-out step "$name" failed: $e');
+    }
   }
-  await PushService.instance.unregister();
-  await IsarDatabase.clearAll();
-  _resetUserScopedProviders(ref);
+
+  await step('suspend sync', () => SyncEngine.instance.suspend());
+  await step('unregister push', () => PushService.instance.unregister());
+  await step('clear local data', IsarDatabase.clearAll, timeout: const Duration(seconds: 10));
+  try {
+    _resetUserScopedProviders(ref);
+  } catch (e) {
+    debugPrint('Sign-out provider reset failed: $e');
+  }
   await AuthRepositoryImpl().signOut();
 }
 

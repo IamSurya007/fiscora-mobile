@@ -1,4 +1,39 @@
-# Fiscora Release Notes - Unreleased
+# Fiscora Release Notes - v1.1.1+7
+
+> Deploy the matching `fiscora-api` (AI assistant fixes) before or with this release.
+
+## 🐛 Bug Fixes
+
+### 🔒 Sign Out
+- **Sign out works again.** The app could stay on your data after tapping Sign Out; it now always returns to the login screen.
+- Sign out no longer hangs when you're offline or the server is slow. Each clean-up step has a time limit, and sign-out finishes even if one of them fails.
+
+### 🏦 Accounts Detected from SMS
+- **No more accounts you don't own.** The app used to create an account for any SMS that mentioned a bank or a masked number. That included the account you paid *to*, masked phone numbers, and banks that were only named in the text. Now:
+  - The bank comes from the SMS sender (e.g. `JM-HDFCBK-S`), not from words in the message.
+  - Only your own account digits are used ("from your A/c XX1234"). Payee accounts, masked mobile numbers and reference numbers are ignored.
+  - A new account is created only when both the bank and your account's last digits are known.
+  - SMS that can't be matched to an account go to one **Unassigned (from SMS)** account, which you can sort from the review inbox.
+  - Promotional (`-P`) senders are no longer read.
+  - The same account masked as xx234 and xx1234 is treated as one.
+- **Remove an account.** Open an account and tap ⋮ › *Remove account*. You can keep its transactions (they move to Unassigned) or delete them with it. An account detected from SMS that you remove is not created again.
+
+### 🤖 AI Assistant
+- Monthly averages use completed months only, and the current month is shown as month-to-date. Before, an average taken early in the month came out far too low.
+- Dates and "due in N days" use Indian time.
+- Loans show what you still owe after repayments, plus EMI amount and next due date.
+- Credit card balances are treated as money owed, not money you have.
+- Income is included, and the assistant is told never to invent figures such as your salary.
+- Only knowledge articles the answer actually uses are cited.
+- Empty or cut-off AI replies are retried with the backup provider instead of being shown.
+- Error messages no longer show technical details.
+- Questions about your own money are still answered when the article search is down.
+- Longer wait before timing out, so follow-up questions keep the conversation's context.
+- Clear messages when you send questions too quickly or a question is too short.
+
+---
+
+# Fiscora Release Notes - v1.1.0+6
 
 > Requires the matching `spendly-service` release: deploy the backend first.
 
