@@ -136,6 +136,116 @@ class SyncEngine {
     return IsarDatabase.instance.isar.outboxOperations.where().count();
   }
 
+  /// Changes the server refused or that failed too often: shown on the sync
+  /// screen, with the reason, until the user retries or discards them.
+  Stream<List<OutboxOperation>> watchStuckOperations() {
+    return IsarDatabase.instance.isar.outboxOperations
+        .where()
+        .outboxStatusEqualTo(OutboxStatus.rejected.name)
+        .or()
+        .outboxStatusEqualTo(OutboxStatus.dead.name)
+        .sortByCreatedAt()
+        .watch(fireImmediately: true);
+  }
+
+  /// Number of records needing the user: not-synced changes plus conflicts.
+  Stream<int> watchSyncIssueCount() {
+    final isar = IsarDatabase.instance.isar;
+    final controller = StreamController<int>();
+    var stuck = 0;
+    var conflicts = 0;
+    final subs = <StreamSubscription>[];
+    controller.onListen = () {
+      subs.add(watchStuckOperations().listen((ops) {
+        stuck = ops.map((o) => '${o.entityType}:${o.clientId}').toSet().length;
+        controller.add(stuck + conflicts);
+      }));
+      subs.add(isar.conflictRecords.where().watch(fireImmediately: true).listen((c) {
+        conflicts = c.length;
+        controller.add(stuck + conflicts);
+      }));
+    };
+    controller.onCancel = () async {
+      for (final sub in subs) {
+        await sub.cancel();
+      }
+    };
+    return controller.stream;
+  }
+
+  /// Queues a rejected or dead change again, with the record as it is now
+  /// (the user may have fixed it since).
+  Future<void> retryStuckOperation(int opId) async {
+    final isar = IsarDatabase.instance.isar;
+    isar.write((isar) {
+      final op = isar.outboxOperations.get(opId);
+      if (op == null || !op.isStuck) return;
+      final row = _findRow(isar, op.entityType, op.clientId);
+      if (row != null && op.operationType != 'delete') {
+        op.payloadJson = jsonEncode(_syncJsonOf(row));
+      }
+      op
+        ..outboxStatus = OutboxStatus.queued.name
+        ..attemptCount = 0
+        ..lastError = null
+        ..nextRetryAt = DateTime.now().toUtc();
+      isar.outboxOperations.put(op);
+      if (row != null) {
+        row.syncStatus = switch (op.operationType) {
+          'delete' => SyncStatus.pendingDelete.name,
+          'create' => SyncStatus.pendingCreate.name,
+          _ => SyncStatus.pendingUpdate.name,
+        };
+        _putRow(isar, row);
+      }
+    });
+    triggerSync(immediate: true);
+  }
+
+  /// Drops a rejected or dead change. A record the server never had is
+  /// removed from this device; one it has goes back to the server's copy on
+  /// the next sync.
+  Future<void> discardStuckOperation(int opId) async {
+    final isar = IsarDatabase.instance.isar;
+    var refetch = false;
+    isar.write((isar) {
+      final op = isar.outboxOperations.get(opId);
+      if (op == null || !op.isStuck) return;
+      isar.outboxOperations.delete(op.id);
+      final stillPending = isar.outboxOperations
+          .where()
+          .clientIdEqualTo(op.clientId)
+          .findAll()
+          .any((o) => o.entityType == op.entityType);
+      final row = _findRow(isar, op.entityType, op.clientId);
+      if (row == null || stillPending) return;
+      if (row.serverId == null) {
+        row
+          ..isDeleted = true
+          ..dirty = false
+          ..syncStatus = SyncStatus.synced.name;
+      } else {
+        // Version 0 lets the next full pull overwrite the local copy.
+        row
+          ..isDeleted = false
+          ..dirty = false
+          ..version = 0
+          ..syncStatus = SyncStatus.synced.name;
+        final state = isar.syncStates.where().entityTypeEqualTo(op.entityType).findFirst();
+        if (state != null) {
+          state
+            ..lastPulledCursor = null
+            ..lastPulledAt = null;
+          isar.syncStates.put(state);
+        }
+        refetch = true;
+      }
+      _putRow(isar, row);
+      AccountBalances.recomputeAll(isar);
+    });
+    if (refetch) triggerSync(immediate: true);
+  }
+
   bool _suspended = false;
 
   /// Stops new sync cycles and waits for a running one to finish. Used on
