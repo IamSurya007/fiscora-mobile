@@ -51,6 +51,38 @@ void main() {
       expect(res.action, equals(ConflictResolution.delete));
     });
 
+    test('Remote delete of a record with unsynced local edits is a conflict', () {
+      final res = ConflictResolver.resolve(
+        entityType: 'expense',
+        localIsDirty: true,
+        localVersion: 2,
+        localUpdatedAt: DateTime(2026, 7, 12),
+        localIsDeleted: false,
+        remoteVersion: 3,
+        remoteUpdatedAt: DateTime(2026, 7, 13),
+        remoteIsDeleted: true,
+        localPayload: {'amount': 150.0},
+        remotePayload: {},
+      );
+      expect(res.action, equals(ConflictResolution.conflict));
+    });
+
+    test('Remote delete of a clean local record deletes it', () {
+      final res = ConflictResolver.resolve(
+        entityType: 'expense',
+        localIsDirty: false,
+        localVersion: 2,
+        localUpdatedAt: DateTime(2026, 7, 12),
+        localIsDeleted: false,
+        remoteVersion: 3,
+        remoteUpdatedAt: DateTime(2026, 7, 13),
+        remoteIsDeleted: true,
+        localPayload: {'amount': 150.0},
+        remotePayload: {},
+      );
+      expect(res.action, equals(ConflictResolution.delete));
+    });
+
     test('A pull never overwrites an unsynced local edit (the server flags conflicts)', () {
       final res = ConflictResolver.resolve(
         entityType: 'loan',
@@ -97,23 +129,6 @@ void main() {
         remotePayload: {'amount': 100.0},
       );
       expect(res.action, equals(ConflictResolution.useLocal));
-    });
-  });
-
-  group('Outbox Retry Policy Test', () {
-    test('Exponential retry calculation has correct backoff bounds', () {
-      int calculateDelaySecs(int attemptCount) {
-        const base = 2;
-        const maxDelay = 300;
-        return (base * (1 << attemptCount)).clamp(base, maxDelay);
-      }
-
-      expect(calculateDelaySecs(0), equals(2));
-      expect(calculateDelaySecs(1), equals(4));
-      expect(calculateDelaySecs(2), equals(8));
-      expect(calculateDelaySecs(3), equals(16));
-      expect(calculateDelaySecs(8), equals(300)); // Cap at 300 seconds (5 min)
-      expect(calculateDelaySecs(12), equals(300));
     });
   });
 }

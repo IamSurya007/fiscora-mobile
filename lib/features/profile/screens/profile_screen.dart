@@ -34,6 +34,8 @@ class ProfileScreen extends ConsumerStatefulWidget {
 class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   bool _smsGranted = false;
   String _appVersion = 'v1.0.3';
+  // Rejected/failed changes and conflicts: shown as a badge on "Sync & Conflicts".
+  late final Stream<int> _syncIssues = SyncEngine.instance.watchSyncIssueCount();
 
   @override
   void initState() {
@@ -557,16 +559,40 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                     onTap: () => _handleExport(context),
                   ),
                   const Divider(height: 1, color: AppColors.borderLight),
-                  _MenuItem(
-                    icon: Icons.sync_problem_rounded,
-                    label: 'Sync & Conflicts',
-                    sublabel: 'View and resolve sync conflicts',
-                    onTap: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (context) => const ConflictResolutionScreen(),
-                        ),
+                  StreamBuilder<int>(
+                    stream: _syncIssues,
+                    builder: (context, snap) {
+                      final issues = snap.data ?? 0;
+                      return _MenuItem(
+                        icon: Icons.sync_problem_rounded,
+                        label: 'Sync & Conflicts',
+                        sublabel: issues == 0
+                            ? 'View and resolve sync conflicts'
+                            : '$issues item${issues == 1 ? '' : 's'} not synced — tap to review',
+                        trailing: issues == 0
+                            ? null
+                            : Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: AppColors.expenseRed,
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Text(
+                                  '$issues',
+                                  style: AppTextStyles.caption.copyWith(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                        onTap: () {
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (context) => const ConflictResolutionScreen(),
+                            ),
+                          );
+                        },
                       );
                     },
                   ),

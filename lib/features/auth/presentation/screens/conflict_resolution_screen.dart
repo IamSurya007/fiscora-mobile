@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:isar_plus/isar_plus.dart';
 
 import 'package:fiscora/core/constants/app_colors.dart';
@@ -14,71 +13,251 @@ import 'package:fiscora/core/sync/collections/category_rule_collection.dart';
 import 'package:fiscora/core/sync/collections/account_collection.dart';
 import 'package:fiscora/core/sync/collections/category_collection.dart';
 import 'package:fiscora/core/sync/isar_database.dart';
+import 'package:fiscora/core/sync/outbox_operation.dart';
 import 'package:fiscora/core/sync/sync_engine.dart';
 import 'package:fiscora/core/sync/sync_metadata.dart';
 
-class ConflictResolutionScreen extends ConsumerWidget {
+class ConflictResolutionScreen extends StatefulWidget {
   const ConflictResolutionScreen({super.key});
 
-  Isar get _isar => IsarDatabase.instance.isar;
+  @override
+  State<ConflictResolutionScreen> createState() => _ConflictResolutionScreenState();
+}
+
+class _ConflictResolutionScreenState extends State<ConflictResolutionScreen> {
+  late final Stream<List<ConflictRecord>> _conflicts =
+      IsarDatabase.instance.isar.conflictRecords.where().watch(fireImmediately: true);
+  late final Stream<List<OutboxOperation>> _notSynced = SyncEngine.instance.watchStuckOperations();
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AppColors.pageBackground,
       appBar: AppBar(
-        title: Text('Sync Conflicts', style: AppTextStyles.h2),
+        title: Text('Sync & Conflicts', style: AppTextStyles.h2),
         backgroundColor: Colors.transparent,
         elevation: 0,
         iconTheme: const IconThemeData(color: AppColors.primaryNavy),
       ),
-      body: StreamBuilder<List<ConflictRecord>>(
-        stream: _isar.conflictRecords.where().watch(fireImmediately: true),
-        builder: (context, snapshot) {
-          if (snapshot.connectionState == ConnectionState.waiting) {
-            return const Center(child: CircularProgressIndicator());
-          }
+      body: StreamBuilder<List<OutboxOperation>>(
+        stream: _notSynced,
+        builder: (context, notSyncedSnap) => StreamBuilder<List<ConflictRecord>>(
+          stream: _conflicts,
+          builder: (context, snapshot) {
+            if (snapshot.connectionState == ConnectionState.waiting ||
+                notSyncedSnap.connectionState == ConnectionState.waiting) {
+              return const Center(child: CircularProgressIndicator());
+            }
 
-          final conflicts = snapshot.data ?? [];
-          if (conflicts.isEmpty) {
-            return Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Container(
-                    width: 72,
-                    height: 72,
-                    decoration: BoxDecoration(
-                      color: AppColors.incomeGreen.withValues(alpha: 0.1),
-                      shape: BoxShape.circle,
+            final conflicts = snapshot.data ?? [];
+            final notSynced = notSyncedSnap.data ?? [];
+            if (conflicts.isEmpty && notSynced.isEmpty) {
+              return Center(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Container(
+                      width: 72,
+                      height: 72,
+                      decoration: BoxDecoration(
+                        color: AppColors.incomeGreen.withValues(alpha: 0.1),
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(
+                        Icons.check_circle_outline_rounded,
+                        color: AppColors.incomeGreen,
+                        size: 40,
+                      ),
                     ),
-                    child: const Icon(
-                      Icons.check_circle_outline_rounded,
-                      color: AppColors.incomeGreen,
-                      size: 40,
+                    const SizedBox(height: 16),
+                    Text('All Synced Up!', style: AppTextStyles.h2),
+                    const SizedBox(height: 8),
+                    Text(
+                      'No conflicts found. Your data is consistent.',
+                      style: AppTextStyles.caption,
                     ),
+                  ],
+                ),
+              );
+            }
+
+            return ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                if (notSynced.isNotEmpty) ...[
+                  _SectionHeader(
+                    title: 'Not synced',
+                    caption: 'These changes are only on this device. Fix the entry and retry, or discard the change.',
                   ),
-                  const SizedBox(height: 16),
-                  Text('All Synced Up!', style: AppTextStyles.h2),
-                  const SizedBox(height: 8),
-                  Text(
-                    'No conflicts found. Your data is consistent.',
-                    style: AppTextStyles.caption,
-                  ),
+                  for (final op in notSynced) _NotSyncedCard(op: op),
+                  const SizedBox(height: 12),
                 ],
-              ),
+                if (conflicts.isNotEmpty) ...[
+                  _SectionHeader(
+                    title: 'Conflicts',
+                    caption: 'Changed on this device and somewhere else. Choose which version to keep.',
+                  ),
+                  for (final conflict in conflicts) _ConflictCard(conflict: conflict),
+                ],
+              ],
             );
-          }
+          },
+        ),
+      ),
+    );
+  }
+}
 
-          return ListView.builder(
-            padding: const EdgeInsets.all(16),
-            itemCount: conflicts.length,
-            itemBuilder: (context, index) {
-              final conflict = conflicts[index];
-              return _ConflictCard(conflict: conflict);
-            },
-          );
-        },
+class _SectionHeader extends StatelessWidget {
+  final String title;
+  final String caption;
+
+  const _SectionHeader({required this.title, required this.caption});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(title, style: AppTextStyles.h3),
+          const SizedBox(height: 2),
+          Text(caption, style: AppTextStyles.caption),
+        ],
+      ),
+    );
+  }
+}
+
+/// A change the server refused (or that failed too many times), with the
+/// reason and Retry / Discard.
+class _NotSyncedCard extends StatelessWidget {
+  final OutboxOperation op;
+
+  const _NotSyncedCard({required this.op});
+
+  static const _labels = {
+    'expense': 'Transaction',
+    'loan': 'Loan',
+    'investment': 'Investment',
+    'budget': 'Budget',
+    'category_rule': 'Merchant rule',
+    'category': 'Category',
+    'account': 'Account',
+  };
+
+  String _summary() {
+    Map<String, dynamic> payload;
+    try {
+      payload = jsonDecode(op.payloadJson) as Map<String, dynamic>;
+    } catch (_) {
+      payload = const {};
+    }
+    final parts = <String>[];
+    for (final key in const ['merchant', 'name', 'lenderName', 'category', 'note']) {
+      final v = payload[key];
+      if (v is String && v.trim().isNotEmpty) {
+        parts.add(v.trim());
+        break;
+      }
+    }
+    for (final key in const ['amount', 'principal', 'limit', 'investedAmount']) {
+      final v = payload[key];
+      if (v is num) {
+        parts.add('₹${v.toStringAsFixed(v == v.roundToDouble() ? 0 : 2)}');
+        break;
+      }
+    }
+    final action = switch (op.operationType) {
+      'create' => 'New',
+      'delete' => 'Delete',
+      _ => 'Edit',
+    };
+    return [action, ...parts].join(' · ');
+  }
+
+  Future<void> _confirmDiscard(BuildContext context) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Discard this change?'),
+        content: Text(op.operationType == 'create'
+            ? 'This entry was never saved to your account. Discarding removes it from this device.'
+            : 'Your change is dropped and this entry goes back to the version saved in your account.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Discard', style: TextStyle(color: AppColors.expenseRed)),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) {
+      await SyncEngine.instance.discardStuckOperation(op.id);
+      // Fetches the server copy back for a record the server already had.
+      SyncEngine.instance.triggerSync(immediate: true);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dead = op.outboxStatus == OutboxStatus.dead.name;
+    final reason = op.lastError ?? (dead ? 'The server kept failing' : 'Rejected by the server');
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    color: AppColors.expenseRed.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: const Icon(Icons.cloud_off_rounded, color: AppColors.expenseRed),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('${_labels[op.entityType] ?? op.entityType} not synced', style: AppTextStyles.h3),
+                      Text(_summary(), style: AppTextStyles.caption),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              dead ? 'Gave up after ${op.attemptCount} attempts: $reason' : reason,
+              style: AppTextStyles.bodyMedium.copyWith(color: AppColors.expenseRed),
+            ),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton(
+                  onPressed: () => _confirmDiscard(context),
+                  child: const Text('Discard', style: TextStyle(color: AppColors.expenseRed)),
+                ),
+                TextButton(
+                  onPressed: () async {
+                    await SyncEngine.instance.retryStuckOperation(op.id);
+                    SyncEngine.instance.triggerSync(immediate: true);
+                  },
+                  child: const Text('Retry'),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -137,6 +316,9 @@ class _ConflictDetailsSheet extends StatelessWidget {
   Widget build(BuildContext context) {
     final local = jsonDecode(conflict.localPayloadJson) as Map<String, dynamic>;
     final server = jsonDecode(conflict.serverPayloadJson) as Map<String, dynamic>;
+    final serverDeleted = server['__serverDeleted'] == true;
+    final canKeepLocal =
+        !serverDeleted || SyncEngine.restorableAfterRemoteDelete.contains(conflict.entityType);
 
     return SizedBox(
       height: MediaQuery.of(context).size.height * 0.85,
@@ -167,6 +349,17 @@ class _ConflictDetailsSheet extends StatelessWidget {
                   'Record Client ID: ${conflict.clientId}',
                   style: AppTextStyles.caption,
                 ),
+                if (serverDeleted) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    canKeepLocal
+                        ? 'This was deleted on another device, but this device has changes that were never uploaded. '
+                            'Restore it to keep your changes as a new entry, or accept the delete.'
+                        : 'This was deleted on another device, but this device has changes that were never uploaded. '
+                            'It can\'t be restored from here: accept the delete and add it again if you still need it.',
+                    style: AppTextStyles.bodyMedium,
+                  ),
+                ],
               ],
             ),
           ),
@@ -189,8 +382,8 @@ class _ConflictDetailsSheet extends StatelessWidget {
                   Expanded(
                     child: _PayloadColumn(
                       title: 'Server Version',
-                      subtitle: 'Saved on other devices',
-                      payload: server,
+                      subtitle: serverDeleted ? 'Deleted on another device' : 'Saved on other devices',
+                      payload: serverDeleted ? const {} : server,
                       color: AppColors.incomeGreen,
                     ),
                   ),
@@ -212,8 +405,8 @@ class _ConflictDetailsSheet extends StatelessWidget {
                         borderRadius: BorderRadius.circular(12),
                       ),
                     ),
-                    onPressed: () => _resolve(context, useLocal: true),
-                    child: Text('Keep Local', style: AppTextStyles.buttonText),
+                    onPressed: canKeepLocal ? () => _resolve(context, useLocal: true) : null,
+                    child: Text(serverDeleted ? 'Restore Mine' : 'Keep Local', style: AppTextStyles.buttonText),
                   ),
                 ),
                 const SizedBox(width: 12),
@@ -228,7 +421,7 @@ class _ConflictDetailsSheet extends StatelessWidget {
                       ),
                     ),
                     onPressed: () => _resolve(context, useLocal: false),
-                    child: Text('Keep Server'),
+                    child: Text(serverDeleted ? 'Accept Delete' : 'Keep Server'),
                   ),
                 ),
               ],
@@ -243,7 +436,10 @@ class _ConflictDetailsSheet extends StatelessWidget {
     final server = jsonDecode(conflict.serverPayloadJson) as Map<String, dynamic>;
 
     await _isar.write((isar) {
-      if (useLocal) {
+      if (useLocal && server['__serverDeleted'] == true) {
+        // The server keeps deleted records deleted: push the local copy as a new record.
+        SyncEngine.instance.restoreDeletedAsNew(conflict.entityType, conflict.clientId);
+      } else if (useLocal) {
         // Keep local: push it again on top of the server's current version,
         // so the server accepts it instead of reporting the same conflict.
         _setLocalStatus(isar, conflict.entityType, conflict.clientId, SyncStatus.pendingUpdate,
@@ -407,7 +603,9 @@ class _PayloadColumn extends StatelessWidget {
           const SizedBox(height: 2),
           Text(subtitle, style: AppTextStyles.caption),
           const Divider(height: 16),
-          ...payload.entries.where((e) => e.key != 'clientId' && e.key != 'id' && e.key != 'userId' && e.key != 'version').map((entry) {
+          ...payload.entries
+              .where((e) => !e.key.startsWith('__') && e.key != 'clientId' && e.key != 'id' && e.key != 'userId' && e.key != 'version')
+              .map((entry) {
             return Padding(
               padding: const EdgeInsets.only(bottom: 8),
               child: Column(

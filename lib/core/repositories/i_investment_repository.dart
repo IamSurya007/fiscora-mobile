@@ -2,9 +2,7 @@ import '../../features/investments/models/investment_model.dart';
 
 /// Contract for all investment data operations.
 ///
-/// Implementations:
-///   - [FirestoreInvestmentRepository]  (current)
-///   - IsarInvestmentRepository         (future)
+/// Implementation: IsarInvestmentRepository.
 abstract interface class IInvestmentRepository {
   /// Real-time stream of all investments, sorted by maturity date ascending.
   Stream<List<Investment>> watchInvestments();

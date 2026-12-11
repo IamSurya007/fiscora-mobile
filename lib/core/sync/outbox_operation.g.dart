@@ -30,6 +30,7 @@ final OutboxOperationSchema = IsarGeneratedSchema(
       IsarPropertySchema(name: 'lastAttemptAt', type: IsarType.dateTime),
       IsarPropertySchema(name: 'nextRetryAt', type: IsarType.dateTime),
       IsarPropertySchema(name: 'outboxStatus', type: IsarType.string),
+      IsarPropertySchema(name: 'lastError', type: IsarType.string),
     ],
     indexes: [],
   ),
@@ -64,6 +65,14 @@ int serializeOutboxOperation(IsarWriter writer, OutboxOperation object) {
     object.nextRetryAt.toUtc().microsecondsSinceEpoch,
   );
   IsarCore.writeString(writer, 9, object.outboxStatus);
+  {
+    final value = object.lastError;
+    if (value == null) {
+      IsarCore.writeNull(writer, 10);
+    } else {
+      IsarCore.writeString(writer, 10, value);
+    }
+  }
   return object.id;
 }
 
@@ -128,6 +137,8 @@ OutboxOperation deserializeOutboxOperation(IsarReader reader) {
   }
   final String _outboxStatus;
   _outboxStatus = IsarCore.readString(reader, 9) ?? '';
+  final String? _lastError;
+  _lastError = IsarCore.readString(reader, 10);
   final object = OutboxOperation(
     id: _id,
     entityType: _entityType,
@@ -139,6 +150,7 @@ OutboxOperation deserializeOutboxOperation(IsarReader reader) {
     lastAttemptAt: _lastAttemptAt,
     nextRetryAt: _nextRetryAt,
     outboxStatus: _outboxStatus,
+    lastError: _lastError,
   );
   return object;
 }
@@ -196,6 +208,8 @@ dynamic deserializeOutboxOperationProp(IsarReader reader, int property) {
       }
     case 9:
       return IsarCore.readString(reader, 9) ?? '';
+    case 10:
+      return IsarCore.readString(reader, 10);
     default:
       throw ArgumentError('Unknown property: $property');
   }
@@ -213,6 +227,7 @@ sealed class _OutboxOperationUpdate {
     DateTime? lastAttemptAt,
     DateTime? nextRetryAt,
     String? outboxStatus,
+    String? lastError,
   });
 }
 
@@ -233,6 +248,7 @@ class _OutboxOperationUpdateImpl implements _OutboxOperationUpdate {
     Object? lastAttemptAt = ignore,
     Object? nextRetryAt = ignore,
     Object? outboxStatus = ignore,
+    Object? lastError = ignore,
   }) {
     return collection.updateProperties(
           [id],
@@ -246,6 +262,7 @@ class _OutboxOperationUpdateImpl implements _OutboxOperationUpdate {
             if (lastAttemptAt != ignore) 7: lastAttemptAt as DateTime?,
             if (nextRetryAt != ignore) 8: nextRetryAt as DateTime?,
             if (outboxStatus != ignore) 9: outboxStatus as String?,
+            if (lastError != ignore) 10: lastError as String?,
           },
         ) >
         0;
@@ -264,6 +281,7 @@ sealed class _OutboxOperationUpdateAll {
     DateTime? lastAttemptAt,
     DateTime? nextRetryAt,
     String? outboxStatus,
+    String? lastError,
   });
 }
 
@@ -284,6 +302,7 @@ class _OutboxOperationUpdateAllImpl implements _OutboxOperationUpdateAll {
     Object? lastAttemptAt = ignore,
     Object? nextRetryAt = ignore,
     Object? outboxStatus = ignore,
+    Object? lastError = ignore,
   }) {
     return collection.updateProperties(id, {
       if (entityType != ignore) 1: entityType as String?,
@@ -295,6 +314,7 @@ class _OutboxOperationUpdateAllImpl implements _OutboxOperationUpdateAll {
       if (lastAttemptAt != ignore) 7: lastAttemptAt as DateTime?,
       if (nextRetryAt != ignore) 8: nextRetryAt as DateTime?,
       if (outboxStatus != ignore) 9: outboxStatus as String?,
+      if (lastError != ignore) 10: lastError as String?,
     });
   }
 }
@@ -317,6 +337,7 @@ sealed class _OutboxOperationQueryUpdate {
     DateTime? lastAttemptAt,
     DateTime? nextRetryAt,
     String? outboxStatus,
+    String? lastError,
   });
 }
 
@@ -337,6 +358,7 @@ class _OutboxOperationQueryUpdateImpl implements _OutboxOperationQueryUpdate {
     Object? lastAttemptAt = ignore,
     Object? nextRetryAt = ignore,
     Object? outboxStatus = ignore,
+    Object? lastError = ignore,
   }) {
     return query.updateProperties(limit: limit, {
       if (entityType != ignore) 1: entityType as String?,
@@ -348,6 +370,7 @@ class _OutboxOperationQueryUpdateImpl implements _OutboxOperationQueryUpdate {
       if (lastAttemptAt != ignore) 7: lastAttemptAt as DateTime?,
       if (nextRetryAt != ignore) 8: nextRetryAt as DateTime?,
       if (outboxStatus != ignore) 9: outboxStatus as String?,
+      if (lastError != ignore) 10: lastError as String?,
     });
   }
 }
@@ -378,6 +401,7 @@ class _OutboxOperationQueryBuilderUpdateImpl
     Object? lastAttemptAt = ignore,
     Object? nextRetryAt = ignore,
     Object? outboxStatus = ignore,
+    Object? lastError = ignore,
   }) {
     final q = query.build();
     try {
@@ -391,6 +415,7 @@ class _OutboxOperationQueryBuilderUpdateImpl
         if (lastAttemptAt != ignore) 7: lastAttemptAt as DateTime?,
         if (nextRetryAt != ignore) 8: nextRetryAt as DateTime?,
         if (outboxStatus != ignore) 9: outboxStatus as String?,
+        if (lastError != ignore) 10: lastError as String?,
       });
     } finally {
       q.close();
@@ -1377,6 +1402,165 @@ extension OutboxOperationQueryFilter
       );
     });
   }
+
+  QueryBuilder<OutboxOperation, OutboxOperation, QAfterFilterCondition>
+  lastErrorIsNull() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(const IsNullCondition(property: 10));
+    });
+  }
+
+  QueryBuilder<OutboxOperation, OutboxOperation, QAfterFilterCondition>
+  lastErrorIsNotNull() {
+    return QueryBuilder.apply(not(), (query) {
+      return query.addFilterCondition(const IsNullCondition(property: 10));
+    });
+  }
+
+  QueryBuilder<OutboxOperation, OutboxOperation, QAfterFilterCondition>
+  lastErrorEqualTo(String? value, {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        EqualCondition(
+          property: 10,
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<OutboxOperation, OutboxOperation, QAfterFilterCondition>
+  lastErrorGreaterThan(String? value, {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        GreaterCondition(
+          property: 10,
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<OutboxOperation, OutboxOperation, QAfterFilterCondition>
+  lastErrorGreaterThanOrEqualTo(String? value, {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        GreaterOrEqualCondition(
+          property: 10,
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<OutboxOperation, OutboxOperation, QAfterFilterCondition>
+  lastErrorLessThan(String? value, {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        LessCondition(property: 10, value: value, caseSensitive: caseSensitive),
+      );
+    });
+  }
+
+  QueryBuilder<OutboxOperation, OutboxOperation, QAfterFilterCondition>
+  lastErrorLessThanOrEqualTo(String? value, {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        LessOrEqualCondition(
+          property: 10,
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<OutboxOperation, OutboxOperation, QAfterFilterCondition>
+  lastErrorBetween(String? lower, String? upper, {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        BetweenCondition(
+          property: 10,
+          lower: lower,
+          upper: upper,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<OutboxOperation, OutboxOperation, QAfterFilterCondition>
+  lastErrorStartsWith(String value, {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        StartsWithCondition(
+          property: 10,
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<OutboxOperation, OutboxOperation, QAfterFilterCondition>
+  lastErrorEndsWith(String value, {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        EndsWithCondition(
+          property: 10,
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<OutboxOperation, OutboxOperation, QAfterFilterCondition>
+  lastErrorContains(String value, {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        ContainsCondition(
+          property: 10,
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<OutboxOperation, OutboxOperation, QAfterFilterCondition>
+  lastErrorMatches(String pattern, {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        MatchesCondition(
+          property: 10,
+          wildcard: pattern,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<OutboxOperation, OutboxOperation, QAfterFilterCondition>
+  lastErrorIsEmpty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        const EqualCondition(property: 10, value: ''),
+      );
+    });
+  }
+
+  QueryBuilder<OutboxOperation, OutboxOperation, QAfterFilterCondition>
+  lastErrorIsNotEmpty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        const GreaterCondition(property: 10, value: ''),
+      );
+    });
+  }
 }
 
 extension OutboxOperationQueryObject
@@ -1522,6 +1706,21 @@ extension OutboxOperationQuerySortBy
       return query.addSortBy(9, sort: Sort.desc, caseSensitive: caseSensitive);
     });
   }
+
+  QueryBuilder<OutboxOperation, OutboxOperation, QAfterSortBy> sortByLastError({
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(10, caseSensitive: caseSensitive);
+    });
+  }
+
+  QueryBuilder<OutboxOperation, OutboxOperation, QAfterSortBy>
+  sortByLastErrorDesc({bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(10, sort: Sort.desc, caseSensitive: caseSensitive);
+    });
+  }
 }
 
 extension OutboxOperationQuerySortThenBy
@@ -1664,6 +1863,21 @@ extension OutboxOperationQuerySortThenBy
       return query.addSortBy(9, sort: Sort.desc, caseSensitive: caseSensitive);
     });
   }
+
+  QueryBuilder<OutboxOperation, OutboxOperation, QAfterSortBy> thenByLastError({
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(10, caseSensitive: caseSensitive);
+    });
+  }
+
+  QueryBuilder<OutboxOperation, OutboxOperation, QAfterSortBy>
+  thenByLastErrorDesc({bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(10, sort: Sort.desc, caseSensitive: caseSensitive);
+    });
+  }
 }
 
 extension OutboxOperationQueryWhereDistinct
@@ -1730,6 +1944,13 @@ extension OutboxOperationQueryWhereDistinct
       return query.addDistinctBy(9, caseSensitive: caseSensitive);
     });
   }
+
+  QueryBuilder<OutboxOperation, OutboxOperation, QAfterDistinct>
+  distinctByLastError({bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addDistinctBy(10, caseSensitive: caseSensitive);
+    });
+  }
 }
 
 extension OutboxOperationQueryProperty1
@@ -1794,6 +2015,12 @@ extension OutboxOperationQueryProperty1
   QueryBuilder<OutboxOperation, String, QAfterProperty> outboxStatusProperty() {
     return QueryBuilder.apply(this, (query) {
       return query.addProperty(9);
+    });
+  }
+
+  QueryBuilder<OutboxOperation, String?, QAfterProperty> lastErrorProperty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addProperty(10);
     });
   }
 }
@@ -1868,6 +2095,13 @@ extension OutboxOperationQueryProperty2<R>
       return query.addProperty(9);
     });
   }
+
+  QueryBuilder<OutboxOperation, (R, String?), QAfterProperty>
+  lastErrorProperty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addProperty(10);
+    });
+  }
 }
 
 extension OutboxOperationQueryProperty3<R1, R2>
@@ -1938,6 +2172,13 @@ extension OutboxOperationQueryProperty3<R1, R2>
   outboxStatusProperty() {
     return QueryBuilder.apply(this, (query) {
       return query.addProperty(9);
+    });
+  }
+
+  QueryBuilder<OutboxOperation, (R1, R2, String?), QOperations>
+  lastErrorProperty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addProperty(10);
     });
   }
 }
