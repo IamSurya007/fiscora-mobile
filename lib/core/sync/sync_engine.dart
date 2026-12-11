@@ -539,22 +539,41 @@ class SyncEngine {
     try {
       for (var page = 0; page < _maxPagesPerPull; page++) {
         final pullResult = await _apiClient.pull(entityType, state.lastPulledCursor, limit: _pageSize);
-        final records = List<Map<String, dynamic>>.from(pullResult['records'] ?? []);
-        final tombstones = List<String>.from(pullResult['tombstones'] ?? []);
+        // Malformed entries are skipped below rather than failing the page.
+        final rawRecords = pullResult['records'] as List? ?? const [];
+        final rawTombstones = pullResult['tombstones'] as List? ?? const [];
+        final records = rawRecords.whereType<Map>().map((r) => Map<String, dynamic>.from(r)).toList();
+        final tombstones = rawTombstones.whereType<String>().toList();
+        final malformed = (rawRecords.length - records.length) + (rawTombstones.length - tombstones.length);
+        if (malformed > 0) {
+          debugPrint('SyncEngine: skipped $malformed malformed $entityType entries in a pulled page');
+        }
         final nextCursor = pullResult['nextCursor'] as String?;
-        final received = records.length + tombstones.length;
+        final received = rawRecords.length + rawTombstones.length;
         // Older servers don't send hasMore; a full page means there may be more.
         final hasMore = pullResult['hasMore'] as bool? ?? received >= _pageSize;
 
         isar.write((isar) {
+          // Each record is applied on its own: one the app can't parse (bad
+          // date, wrong type) is logged and skipped instead of failing the
+          // whole page, which used to stop this entity type syncing forever.
+          // The cursor still moves past it.
           // 1. Process deletions
           for (final tombstoneId in tombstones) {
-            _applyTombstone(entityType, tombstoneId);
+            try {
+              _applyTombstone(entityType, tombstoneId);
+            } catch (e) {
+              debugPrint('SyncEngine: skipped $entityType tombstone $tombstoneId: $e');
+            }
           }
 
           // 2. Process updates / conflict resolution
           for (final record in records) {
-            _applyServerRecord(entityType, record);
+            try {
+              _applyServerRecord(entityType, record);
+            } catch (e) {
+              debugPrint('SyncEngine: skipped $entityType record ${record['clientId'] ?? record['id']}: $e');
+            }
           }
 
           // 3. Save sync cursor
