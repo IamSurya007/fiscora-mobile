@@ -10,8 +10,11 @@ class SyncApiClient {
       : _dio = dio ?? Dio(
           BaseOptions(
             baseUrl: baseUrl,
-            connectTimeout: const Duration(seconds: 60),
-            receiveTimeout: const Duration(seconds: 60),
+            // Each entity type is a separate request: long timeouts made an
+            // offline sync hang for minutes before giving up.
+            connectTimeout: const Duration(seconds: 15),
+            sendTimeout: const Duration(seconds: 15),
+            receiveTimeout: const Duration(seconds: 15),
             contentType: Headers.jsonContentType,
           ),
         ) {

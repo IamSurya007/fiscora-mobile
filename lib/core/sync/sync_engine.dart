@@ -180,6 +180,11 @@ class SyncEngine {
     while (hasPendingWork && cycles < maxCycles) {
       cycles++;
       final pushedCount = await pushPendingOutbox();
+      if (_lastPushHitNetworkError) {
+        // Pulling would wait out the same timeout for every entity type.
+        allPullsOk = false;
+        break;
+      }
       final pull = await _pullAll(force: forcePull || cycles > 1);
       allPullsOk = allPullsOk && pull.ok;
       hasPendingWork = pushedCount > 0 || pull.count > 0;
@@ -241,8 +246,11 @@ class SyncEngine {
     });
   }
 
+  bool _lastPushHitNetworkError = false;
+
   // Push pending outbox mutations in FIFO order per entity type
   Future<int> pushPendingOutbox() async {
+    _lastPushHitNetworkError = false;
     final isar = IsarDatabase.instance.isar;
     final now = DateTime.now().toUtc();
 
@@ -267,9 +275,17 @@ class SyncEngine {
     }
 
     int processedCount = 0;
-    for (final entry in groupedOps.entries) {
-      final outcome = await _pushChunk(entry.key, entry.value);
+    final entries = groupedOps.entries.toList();
+    for (var i = 0; i < entries.length; i++) {
+      final outcome = await _pushChunk(entries[i].key, entries[i].value);
       processedCount += outcome.processed;
+      if (outcome.networkError) {
+        // The server is unreachable: the other entity types would only wait
+        // out the same timeout. They stay queued for the next cycle.
+        debugPrint('SyncEngine: server unreachable, postponing ${entries.length - i - 1} more entity pushes');
+        _lastPushHitNetworkError = true;
+        break;
+      }
     }
     return processedCount;
   }
@@ -528,6 +544,8 @@ class SyncEngine {
       final res = await _pullEntityPages(entity, force: force);
       totalPulled += res.count;
       ok = ok && res.ok;
+      // Unreachable server: don't wait out the timeout for every entity type.
+      if (res.offline) break;
     }
     return (count: totalPulled, ok: ok);
   }
@@ -542,7 +560,7 @@ class SyncEngine {
   /// Pulls every page for [entityType] until the server reports no more
   /// changes. The 30s throttle only guards the start of a pull, never the
   /// pages after it (previously it cut a fresh install off after 200 rows).
-  Future<({int count, bool ok})> _pullEntityPages(String entityType, {bool force = false}) async {
+  Future<({int count, bool ok, bool offline})> _pullEntityPages(String entityType, {bool force = false}) async {
     final isar = IsarDatabase.instance.isar;
     final existingState = await isar.syncStates.where().entityTypeEqualTo(entityType).findFirst();
     final state = existingState ?? (SyncState()
@@ -554,7 +572,7 @@ class SyncEngine {
     if (!force && state.lastPulledAt != null) {
       final elapsed = DateTime.now().toUtc().difference(state.lastPulledAt!);
       if (elapsed.inSeconds < 30) {
-        return (count: 0, ok: true);
+        return (count: 0, ok: true, offline: false);
       }
     }
 
@@ -608,10 +626,10 @@ class SyncEngine {
         total += received;
         if (!hasMore || received == 0) break;
       }
-      return (count: total, ok: true);
+      return (count: total, ok: true, offline: false);
     } catch (e) {
       print('SyncEngine: Pull failed for $entityType: $e');
-      return (count: total, ok: false);
+      return (count: total, ok: false, offline: classifyPushError(e) == PushErrorKind.network);
     }
   }
 
