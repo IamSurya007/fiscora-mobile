@@ -2,9 +2,7 @@ import '../models/user_profile.dart';
 
 /// Contract for user account / metadata operations.
 ///
-/// Implementations:
-///   - [FirestoreUserRepository]  (current)
-///   - ApiUserRepository          (future, talks to your custom backend)
+/// Implementation: IsarUserRepository.
 ///
 /// Note: accepts [UserProfile] (a plain Dart DTO), NOT firebase_auth's User,
 /// so swapping auth providers never touches this interface.

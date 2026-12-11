@@ -3,9 +3,7 @@ import '../../features/expenses/models/expense_model.dart';
 
 /// Contract for all expense + budget data operations.
 ///
-/// Implementations:
-///   - [FirestoreExpenseRepository]  (current, uses cloud_firestore)
-///   - IsarExpenseRepository         (future, offline-first with Isar + REST)
+/// Implementation: IsarExpenseRepository (offline-first, Isar + REST sync).
 ///
 /// Providers depend ONLY on this interface. To swap the backend, update
 /// [repositoryProviders.dart] — nothing else changes.
