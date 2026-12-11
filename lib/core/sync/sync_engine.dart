@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import 'package:cloud_firestore/cloud_firestore.dart' show Timestamp;
 import 'package:isar_plus/isar_plus.dart';
 
@@ -23,6 +25,38 @@ import 'package:fiscora/core/sync/sync_api_client.dart';
 import 'package:fiscora/core/sync/sync_metadata.dart';
 import 'package:fiscora/core/sync/sync_state.dart';
 import '../services/account_balances.dart';
+
+/// How a failed push should be handled.
+enum PushErrorKind {
+  /// No answer from the server (offline, timeout, DNS): back off, never give up.
+  network,
+  /// The server failed (5xx, 408, 429): back off, give up after the cap.
+  server,
+  /// 401/403: the session needs refreshing, the record is not at fault. Back
+  /// off, never give up.
+  auth,
+  /// The server refused the request (4xx): the operation won't succeed as is.
+  rejected,
+}
+
+@visibleForTesting
+PushErrorKind classifyPushError(Object e) {
+  if (e is! DioException) return PushErrorKind.server;
+  final code = e.response?.statusCode;
+  if (code == null) {
+    return e.type == DioExceptionType.badResponse ? PushErrorKind.server : PushErrorKind.network;
+  }
+  if (code == 401 || code == 403) return PushErrorKind.auth;
+  if (code == 408 || code == 429) return PushErrorKind.server;
+  if (code >= 400 && code < 500) return PushErrorKind.rejected;
+  return PushErrorKind.server;
+}
+
+class _PushOutcome {
+  final int processed;
+  final bool networkError;
+  const _PushOutcome(this.processed, {this.networkError = false});
+}
 
 class SyncEngine {
   static SyncEngine? _instance;
@@ -210,8 +244,9 @@ class SyncEngine {
   Future<int> pushPendingOutbox() async {
     final isar = IsarDatabase.instance.isar;
     final now = DateTime.now().toUtc();
-    
-    // Find all queued or failed operations where nextRetryAt <= now
+
+    // Find all queued or failed operations where nextRetryAt <= now.
+    // Rejected and dead operations wait for the user (retry or discard).
     final ops = await isar.outboxOperations
         .where()
         .outboxStatusEqualTo(OutboxStatus.queued.name)
@@ -232,145 +267,219 @@ class SyncEngine {
 
     int processedCount = 0;
     for (final entry in groupedOps.entries) {
-      final entityType = entry.key;
-      final batch = entry.value;
-
-      // Set status to inFlight
-      isar.write((isar) {
-        for (final op in batch) {
-          op.outboxStatus = OutboxStatus.inFlight.name;
-          isar.outboxOperations.put(op);
-        }
-      });
-
-      // Prepare API batch payload
-      final pushPayloads = <Map<String, dynamic>>[];
-      for (final op in batch) {
-        // Fetch local version from collection to send to the server
-        final version = await _getLocalVersion(entityType, op.clientId);
-        pushPayloads.add({
-          'clientId': op.clientId,
-          'operationType': op.operationType.toUpperCase(), // CREATE, UPDATE, DELETE
-          'payload': op.operationType == 'delete' ? {} : jsonDecode(op.payloadJson),
-          'clientVersion': version,
-        });
-      }
-
-      try {
-        final results = await _apiClient.pushBatch(entityType, pushPayloads);
-        
-        isar.write((isar) {
-          // The server answers in request order. Matching by clientId gave every
-          // op for the same record (create then update) the first op's result.
-          final byPosition = results.length == batch.length;
-          for (int i = 0; i < batch.length; i++) {
-            final op = batch[i];
-            final result = byPosition && results[i]['clientId'] == op.clientId
-                ? results[i]
-                : results.firstWhere(
-                    (r) => r['clientId'] == op.clientId,
-                    orElse: () => <String, dynamic>{},
-                  );
-
-            if (result.isEmpty) {
-              // Operation missing from result, retry later
-              op.outboxStatus = OutboxStatus.failed.name;
-              op.attemptCount++;
-              op.lastAttemptAt = DateTime.now().toUtc();
-              op.nextRetryAt = _calculateNextRetryAt(op.attemptCount);
-              isar.outboxOperations.put(op);
-              continue;
-            }
-
-            final status = result['status'] as String? ?? 'rejected';
-            if (status == 'applied') {
-              final serverId = result['serverId'] as String?;
-              final serverVersion = result['serverVersion'] as int?;
-              final serverUpdatedAtStr = result['serverUpdatedAt'] as String?;
-
-              if (serverId == null || serverVersion == null || serverUpdatedAtStr == null) {
-                print('SyncEngine Warning: server response for clientId=${op.clientId} applied but missing server info. '
-                    'serverId=$serverId, version=$serverVersion, updatedAt=$serverUpdatedAtStr');
-                op.outboxStatus = OutboxStatus.failed.name;
-                op.attemptCount++;
-                op.lastAttemptAt = DateTime.now().toUtc();
-                op.nextRetryAt = _calculateNextRetryAt(op.attemptCount);
-                isar.outboxOperations.put(op);
-                continue;
-              }
-
-              // An edit made while this op was in flight is still queued: adopt
-              // the new base version, but keep the record dirty and don't let
-              // the server copy overwrite that newer local edit.
-              final laterOpQueued = isar.outboxOperations
-                  .where()
-                  .clientIdEqualTo(op.clientId)
-                  .findAll()
-                  .any((o) => o.id != op.id && o.entityType == entityType);
-
-              // Apply server versioning to local record
-              _updateLocalMetadata(
-                entityType,
-                op.clientId,
-                serverId: serverId,
-                serverVersion: serverVersion,
-                serverUpdatedAt: DateTime.parse(serverUpdatedAtStr),
-                keepDirty: laterOpQueued,
-              );
-
-              // The server already had this record (e.g. re-import after a
-              // reinstall). Its copy wins; a deleted one stays deleted.
-              if (result['isDeleted'] == true) {
-                _applyTombstone(entityType, op.clientId);
-              } else if (!laterOpQueued && result['serverPayload'] is Map) {
-                _applyServerRecord(entityType, {
-                  'id': serverId,
-                  'clientId': op.clientId,
-                  'version': serverVersion,
-                  'updatedAt': serverUpdatedAtStr,
-                  'payload': Map<String, dynamic>.from(result['serverPayload'] as Map),
-                }, forceRemote: true);
-              }
-
-              // Delete outbox operation upon success
-              isar.outboxOperations.delete(op.id);
-              processedCount++;
-            } else if (status == 'conflict') {
-              // Flag conflict state locally
-              // Keep the server's identity with the conflict so "Keep mine" can
-              // push on top of the current server version, and "Keep server"
-              // can apply the full server record.
-              _flagLocalConflict(entityType, op.clientId, {
-                ...Map<String, dynamic>.from(result['remotePayload'] as Map? ?? {}),
-                if (result['serverVersion'] != null) '__serverVersion': result['serverVersion'],
-                if (result['serverId'] != null) '__serverId': result['serverId'],
-                if (result['serverUpdatedAt'] != null) '__serverUpdatedAt': result['serverUpdatedAt'],
-              });
-              isar.outboxOperations.delete(op.id); // Conflict stops outbox retries (resolved manually)
-              processedCount++;
-            } else {
-              // Validation rejected or failed permanently
-              _flagLocalFailed(entityType, op.clientId);
-              isar.outboxOperations.delete(op.id); // Permanently drop outbox operation
-              processedCount++;
-            }
-          }
-        });
-      } catch (e) {
-        print('SyncEngine: Batch push failed for $entityType: $e');
-        // Reset in-flight batch back to failed with exponential backoff
-        isar.write((isar) {
-          for (final op in batch) {
-            op.outboxStatus = OutboxStatus.failed.name;
-            op.attemptCount++;
-            op.lastAttemptAt = DateTime.now().toUtc();
-            op.nextRetryAt = _calculateNextRetryAt(op.attemptCount);
-            isar.outboxOperations.put(op);
-          }
-        });
-      }
+      final outcome = await _pushChunk(entry.key, entry.value);
+      processedCount += outcome.processed;
     }
     return processedCount;
+  }
+
+  /// Pushes [batch] for one entity type. A 4xx answer (other than 408/429 and
+  /// auth errors) means the server refuses something in the batch: the batch
+  /// is split in half until the refused operation is isolated and rejected,
+  /// so one bad record no longer holds back the rest.
+  Future<_PushOutcome> _pushChunk(String entityType, List<OutboxOperation> batch) async {
+    final isar = IsarDatabase.instance.isar;
+
+    // Set status to inFlight
+    isar.write((isar) {
+      for (final op in batch) {
+        op.outboxStatus = OutboxStatus.inFlight.name;
+        isar.outboxOperations.put(op);
+      }
+    });
+
+    // Prepare API batch payload
+    final pushPayloads = <Map<String, dynamic>>[];
+    for (final op in batch) {
+      // Fetch local version from collection to send to the server
+      final version = _getLocalVersion(entityType, op.clientId);
+      pushPayloads.add({
+        'clientId': op.clientId,
+        'operationType': op.operationType.toUpperCase(), // CREATE, UPDATE, DELETE
+        'payload': op.operationType == 'delete' ? {} : jsonDecode(op.payloadJson),
+        'clientVersion': version,
+      });
+    }
+
+    final List<Map<String, dynamic>> results;
+    try {
+      results = await _apiClient.pushBatch(entityType, pushPayloads);
+    } catch (e) {
+      final kind = classifyPushError(e);
+      debugPrint('SyncEngine: Batch push failed for $entityType ($kind): $e');
+      if (kind == PushErrorKind.rejected) {
+        if (batch.length > 1) {
+          final mid = batch.length ~/ 2;
+          final first = await _pushChunk(entityType, batch.sublist(0, mid));
+          if (first.networkError) {
+            _markRetry(batch.sublist(mid), _describeError(e), countsTowardCap: false);
+            return first;
+          }
+          final second = await _pushChunk(entityType, batch.sublist(mid));
+          return _PushOutcome(first.processed + second.processed, networkError: second.networkError);
+        }
+        isar.write((isar) {
+          final op = batch.single;
+          op.outboxStatus = OutboxStatus.rejected.name;
+          op.lastError = _describeError(e);
+          op.lastAttemptAt = DateTime.now().toUtc();
+          isar.outboxOperations.put(op);
+          _flagLocalFailed(entityType, op.clientId);
+        });
+        return const _PushOutcome(1);
+      }
+      // Network and auth problems keep backing off forever; server failures
+      // count toward the cap and end in the dead state.
+      _markRetry(batch, _describeError(e), countsTowardCap: kind == PushErrorKind.server);
+      return _PushOutcome(0, networkError: kind == PushErrorKind.network || kind == PushErrorKind.auth);
+    }
+
+    var processedCount = 0;
+    isar.write((isar) {
+      // The server answers in request order. Matching by clientId gave every
+      // op for the same record (create then update) the first op's result.
+      final byPosition = results.length == batch.length;
+      for (int i = 0; i < batch.length; i++) {
+        final op = batch[i];
+        final result = byPosition && results[i]['clientId'] == op.clientId
+            ? results[i]
+            : results.firstWhere(
+                (r) => r['clientId'] == op.clientId,
+                orElse: () => <String, dynamic>{},
+              );
+
+        if (result.isEmpty) {
+          // Operation missing from result, retry later
+          _retryOp(isar, op, 'Missing from the server response', countsTowardCap: true);
+          continue;
+        }
+
+        final status = result['status'] as String? ?? 'rejected';
+        if (status == 'applied') {
+          final serverId = result['serverId'] as String?;
+          final serverVersion = result['serverVersion'] as int?;
+          final serverUpdatedAtStr = result['serverUpdatedAt'] as String?;
+
+          if (serverId == null || serverVersion == null || serverUpdatedAtStr == null) {
+            debugPrint('SyncEngine Warning: server response for clientId=${op.clientId} applied but missing server info. '
+                'serverId=$serverId, version=$serverVersion, updatedAt=$serverUpdatedAtStr');
+            _retryOp(isar, op, 'Incomplete server response', countsTowardCap: true);
+            continue;
+          }
+
+          // An edit made while this op was in flight is still queued: adopt
+          // the new base version, but keep the record dirty and don't let
+          // the server copy overwrite that newer local edit. Earlier rejected
+          // or dead ops for the record are superseded by this one.
+          final others = isar.outboxOperations
+              .where()
+              .clientIdEqualTo(op.clientId)
+              .findAll()
+              .where((o) => o.id != op.id && o.entityType == entityType)
+              .toList();
+          for (final stale in others.where((o) => o.isStuck && o.id < op.id)) {
+            isar.outboxOperations.delete(stale.id);
+          }
+          final laterOpQueued = others.any((o) => !o.isStuck);
+
+          // Apply server versioning to local record
+          _updateLocalMetadata(
+            entityType,
+            op.clientId,
+            serverId: serverId,
+            serverVersion: serverVersion,
+            serverUpdatedAt: DateTime.parse(serverUpdatedAtStr),
+            keepDirty: laterOpQueued,
+          );
+
+          // The server already had this record (e.g. re-import after a
+          // reinstall). Its copy wins; a deleted one stays deleted.
+          if (result['isDeleted'] == true) {
+            _applyTombstone(entityType, op.clientId);
+          } else if (!laterOpQueued && result['serverPayload'] is Map) {
+            _applyServerRecord(entityType, {
+              'id': serverId,
+              'clientId': op.clientId,
+              'version': serverVersion,
+              'updatedAt': serverUpdatedAtStr,
+              'payload': Map<String, dynamic>.from(result['serverPayload'] as Map),
+            }, forceRemote: true);
+          }
+
+          // Delete outbox operation upon success
+          isar.outboxOperations.delete(op.id);
+          processedCount++;
+        } else if (status == 'conflict') {
+          // Flag conflict state locally
+          // Keep the server's identity with the conflict so "Keep mine" can
+          // push on top of the current server version, and "Keep server"
+          // can apply the full server record.
+          _flagLocalConflict(entityType, op.clientId, {
+            ...Map<String, dynamic>.from(result['remotePayload'] as Map? ?? {}),
+            if (result['serverVersion'] != null) '__serverVersion': result['serverVersion'],
+            if (result['serverId'] != null) '__serverId': result['serverId'],
+            if (result['serverUpdatedAt'] != null) '__serverUpdatedAt': result['serverUpdatedAt'],
+          });
+          isar.outboxOperations.delete(op.id); // Conflict stops outbox retries (resolved manually)
+          processedCount++;
+        } else {
+          // Validation rejected: keep the op (and the reason) so the user can
+          // retry or discard it from the sync screen.
+          op.outboxStatus = OutboxStatus.rejected.name;
+          op.lastError = _rejectReason(result);
+          op.lastAttemptAt = DateTime.now().toUtc();
+          isar.outboxOperations.put(op);
+          _flagLocalFailed(entityType, op.clientId);
+          processedCount++;
+        }
+      }
+    });
+    return _PushOutcome(processedCount);
+  }
+
+  static String _rejectReason(Map<String, dynamic> result) {
+    for (final key in const ['reason', 'error', 'message']) {
+      final value = result[key];
+      if (value is String && value.isNotEmpty) return value;
+    }
+    return 'Rejected by the server';
+  }
+
+  static String _describeError(Object e) {
+    if (e is DioException) {
+      final code = e.response?.statusCode;
+      final data = e.response?.data;
+      final message = data is Map ? (data['message'] ?? data['error']) : null;
+      final detail = message is List ? message.join(', ') : message?.toString();
+      if (code != null) return 'HTTP $code${detail != null ? ': $detail' : ''}';
+      return e.message ?? e.type.name;
+    }
+    return e.toString();
+  }
+
+  void _markRetry(List<OutboxOperation> ops, String error, {required bool countsTowardCap}) {
+    IsarDatabase.instance.isar.write((isar) {
+      for (final op in ops) {
+        _retryOp(isar, op, error, countsTowardCap: countsTowardCap);
+      }
+    });
+  }
+
+  /// Backs [op] off for another attempt. Server-side failures count toward
+  /// [OutboxOperation.maxAttempts]; past it the op is dead and its record is
+  /// flagged as not synced. Network failures only back off.
+  void _retryOp(Isar isar, OutboxOperation op, String error, {required bool countsTowardCap}) {
+    op.attemptCount++;
+    op.lastAttemptAt = DateTime.now().toUtc();
+    op.lastError = error;
+    if (countsTowardCap && op.attemptCount >= OutboxOperation.maxAttempts) {
+      op.outboxStatus = OutboxStatus.dead.name;
+      _flagLocalFailed(op.entityType, op.clientId);
+    } else {
+      op.outboxStatus = OutboxStatus.failed.name;
+      op.nextRetryAt = _calculateNextRetryAt(op.attemptCount);
+    }
+    isar.outboxOperations.put(op);
   }
 
   // Accounts first: pulled expenses reference them.

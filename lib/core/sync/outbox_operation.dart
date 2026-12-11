@@ -5,8 +5,15 @@ part 'outbox_operation.g.dart';
 enum OutboxStatus {
   queued,
   inFlight,
+  /// Failed for a transient reason; retried after [OutboxOperation.nextRetryAt].
   failed,
   done,
+  /// The server refused the operation (validation, 4xx). Not retried until the
+  /// user asks; [OutboxOperation.lastError] says why.
+  rejected,
+  /// Gave up after [OutboxOperation.maxAttempts] server failures. Not retried
+  /// until the user asks.
+  dead,
 }
 
 @collection
@@ -22,7 +29,12 @@ class OutboxOperation {
     required this.lastAttemptAt,
     required this.nextRetryAt,
     required this.outboxStatus,
+    this.lastError,
   });
+
+  /// Server-side failures (5xx, malformed answers) allowed before an operation
+  /// is marked [OutboxStatus.dead]. Network errors don't count.
+  static const maxAttempts = 10;
 
   int id;
   late String entityType;
@@ -34,6 +46,8 @@ class OutboxOperation {
   late DateTime lastAttemptAt;
   late DateTime nextRetryAt;
   late String outboxStatus;
+  /// Why the last attempt failed (server reject reason or HTTP error).
+  String? lastError;
 
   @ignore
   OutboxStatus get status {
@@ -42,4 +56,9 @@ class OutboxOperation {
       orElse: () => OutboxStatus.failed,
     );
   }
+
+  /// Rejected or dead: waits for the user to retry or discard it.
+  @ignore
+  bool get isStuck =>
+      outboxStatus == OutboxStatus.rejected.name || outboxStatus == OutboxStatus.dead.name;
 }
