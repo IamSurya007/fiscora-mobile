@@ -197,7 +197,7 @@ class _TransactionTileState extends ConsumerState<TransactionTile> {
                         if (expense.source != 'manual')
                           _MetaChip(
                             icon: Icons.sync_rounded,
-                            label: expense.source.toUpperCase(),
+                            label: expense.source == 'notification' ? 'UPI APP' : expense.source.toUpperCase(),
                             color: AppColors.accent,
                             bgColor: AppColors.accent.withOpacity(0.1),
                           ),

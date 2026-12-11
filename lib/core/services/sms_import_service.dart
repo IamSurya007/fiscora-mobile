@@ -6,6 +6,7 @@ import '../../features/expenses/models/expense_model.dart';
 import '../../features/expenses/models/ledger_rules.dart';
 import '../repositories/i_account_repository.dart';
 import '../repositories/i_expense_repository.dart';
+import 'payment_notification_parser.dart';
 import 'sms_account_resolver.dart';
 import 'sms_dedup.dart';
 import 'sms_parser_service.dart';
@@ -33,10 +34,27 @@ class SmsImportService {
     return result;
   }
 
+  /// A UPI app notification and a bank SMS for the same payment arrive
+  /// within seconds of each other; this is how far apart they may be.
+  static const crossSourceWindow = Duration(minutes: 10);
+
+  /// The saved transaction from the other channel (SMS vs app notification)
+  /// that is the same payment as [txn], deleted rows included.
+  Future<Expense?> _sameFromOtherSource(ParsedSms txn) async {
+    final other = txn.origin == ParsedSms.originNotification ? ParsedSms.originSms : ParsedSms.originNotification;
+    final signed = txn.isDebit ? txn.amount : -txn.amount;
+    final near = await _expenseRepo.findExpensesNear(amount: signed, date: txn.date, window: crossSourceWindow);
+    final matches = near.where((e) => e.source == other).toList()
+      ..sort((a, b) => a.date.difference(txn.date).abs().compareTo(b.date.difference(txn.date).abs()));
+    return matches.firstOrNull;
+  }
+
   Future<bool> _isDuplicate(ParsedSms txn, Set<String> existingIds) async {
     if (existingIds.contains(txn.dedupKey) || existingIds.contains(txn.legacyKey)) {
       return true;
     }
+    if (await _sameFromOtherSource(txn) != null) return true;
+    if (txn.origin == ParsedSms.originNotification) return false;
     // Rows saved by older builds used an id derived from the (receive) time,
     // amount and merchant, which cannot be recomputed from the inbox exactly.
     // Treat a nearby row with the same amount as a duplicate only when its
@@ -69,7 +87,10 @@ class SmsImportService {
   /// Saves [txn] unless it is a duplicate. Returns the saved expense, or null.
   Future<Expense?> import(ParsedSms txn, {required String note}) async {
     final existingIds = await _expenseRepo.getAllExpenseIds();
-    if (await _isDuplicate(txn, existingIds)) return null;
+    if (await _isDuplicate(txn, existingIds)) {
+      await _fillAccountFromSms(txn);
+      return null;
+    }
 
     final accountId = await SmsAccountResolver(_accountRepo).resolveAccountId(txn);
     // The SMS belongs to an account the user removed.
@@ -100,7 +121,7 @@ class SmsImportService {
       method: txn.accountType == AccountType.credit_card
           ? 'card'
           : (txn.accountType == AccountType.cash ? 'cash' : 'upi'),
-      source: 'sms',
+      source: txn.origin,
       merchant: txn.merchant,
       accountId: accountId,
       createdAt: DateTime.now(),
@@ -110,6 +131,30 @@ class SmsImportService {
     await _expenseRepo.addExpense(expense);
     return expense;
   }
+
+  /// App notifications don't say which bank paid, so their transactions land
+  /// in the Unassigned bucket. When the bank SMS for the same payment follows,
+  /// move the transaction to the account the SMS names.
+  Future<void> _fillAccountFromSms(ParsedSms txn) async {
+    if (txn.origin != ParsedSms.originSms) return;
+    final match = await _sameFromOtherSource(txn);
+    if (match == null || match.accountId != SmsAccountResolver.unassignedId) return;
+    final live = await _expenseRepo.getActiveExpense(match.id);
+    if (live == null) return; // the user deleted it
+    final accountId = await SmsAccountResolver(_accountRepo).resolveAccountId(txn);
+    if (accountId == null || accountId == SmsAccountResolver.unassignedId) return;
+    final account = await _accountRepo.getAccount(accountId);
+    await _expenseRepo.updateExpense(live.copyWith(
+      accountId: accountId,
+      method: txn.accountType == AccountType.credit_card ? 'card' : live.method,
+      scope: live.needsReview ? defaultScopeFor(account?.ownership) : live.scope,
+    ));
+  }
+
+  /// Note saved on an auto-captured expense.
+  static String captureNote(ParsedSms txn) => txn.origin == ParsedSms.originNotification
+      ? 'Auto-captured from ${PaymentNotificationParser.appName(txn.sender.replaceFirst('app:', ''))}'
+      : 'Auto-captured from SMS';
 
   static final _cardPaymentWords = RegExp(
     r'\b(?:credit card|card bill|cc bill|cc payment|card payment|payment towards (?:your )?card)\b',

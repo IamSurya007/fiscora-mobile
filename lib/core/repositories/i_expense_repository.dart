@@ -25,6 +25,9 @@ abstract interface class IExpenseRepository {
     required DateTime date,
     Duration window = const Duration(minutes: 3),
   });
+  /// The expense with [id], or null if there is none or it was deleted.
+  Future<Expense?> getActiveExpense(String id);
+
   Future<void> updateExpense(Expense expense);
   Future<void> deleteExpense(String id);
 

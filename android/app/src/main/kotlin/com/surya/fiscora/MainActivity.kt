@@ -1,8 +1,11 @@
 package com.surya.fiscora
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -100,11 +103,38 @@ class MainActivity : FlutterActivity() {
                     removePendingTransactions(getPendingTransactionsList().mapNotNull { it["id"] as? String })
                     result.success(true)
                 }
+                "isNotificationAccessGranted" -> {
+                    result.success(PaymentNotificationListener.isAccessGranted(this))
+                }
+                "openNotificationAccessSettings" -> {
+                    result.success(openNotificationAccessSettings())
+                }
                 else -> {
                     result.notImplemented()
                 }
             }
         }
+    }
+
+    /** Opens Fiscora's own Notification access page, or the list on older Android. */
+    private fun openNotificationAccessSettings(): Boolean {
+        val component = ComponentName(this, PaymentNotificationListener::class.java)
+        val intents = mutableListOf<Intent>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            intents.add(Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS).putExtra(
+                Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, component.flattenToString()
+            ))
+        }
+        intents.add(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        for (intent in intents) {
+            try {
+                startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                return true
+            } catch (e: Exception) {
+                // Some OEM builds lack the detail page; fall back to the list.
+            }
+        }
+        return false
     }
 
     private fun getPendingTransactionsList(): List<HashMap<String, Any>> {

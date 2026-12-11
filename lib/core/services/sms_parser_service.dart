@@ -3,6 +3,7 @@ import 'package:flutter_sms_inbox/flutter_sms_inbox.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import '../../features/accounts/models/account_model.dart';
+import 'payment_notification_parser.dart';
 import 'sms_dedup.dart';
 
 /// Prefilled transaction details extracted from SMS.
@@ -24,6 +25,13 @@ class ParsedSms {
   /// PDU `timestampMillis`). Falls back to [date] when unknown.
   final int? sentAtMs;
 
+  /// Where the transaction was read: [originSms] or [originNotification]
+  /// (a UPI app's payment notification). Saved as the expense `source`.
+  final String origin;
+
+  static const originSms = 'sms';
+  static const originNotification = 'notification';
+
   const ParsedSms({
     required this.amount,
     required this.merchant,
@@ -36,6 +44,7 @@ class ParsedSms {
     required this.body,
     this.sender = '',
     this.sentAtMs,
+    this.origin = originSms,
   });
 
   /// Stable, install-independent id for this SMS. Used as the expense id.
@@ -64,6 +73,7 @@ class ParsedSms {
         body: body,
         sender: sender,
         sentAtMs: sentAtMs,
+        origin: origin,
       );
 
   Map<String, dynamic> toJson() => {
@@ -78,6 +88,7 @@ class ParsedSms {
         'body': body,
         'sender': sender,
         'sentAtMs': sentAtMs,
+        'origin': origin,
       };
 }
 
@@ -188,6 +199,24 @@ class SmsParserService {
     } catch (_) {}
   }
 
+  /// Whether the user granted Fiscora Notification access (UPI app capture).
+  Future<bool> isNotificationAccessGranted() async {
+    try {
+      return await _channel.invokeMethod<bool>('isNotificationAccessGranted') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Opens the system page where the user grants or revokes Notification access.
+  Future<bool> openNotificationAccessSettings() async {
+    try {
+      return await _channel.invokeMethod<bool>('openNotificationAccessSettings') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Listens to real-time platform channel transactions captured while app is open.
   void setIncomingTransactionListener(void Function(ParsedSms) onCaptured) {
     _channel.setMethodCallHandler((call) async {
@@ -219,6 +248,15 @@ class SmsParserService {
         : (DateTime.tryParse(dateStr) ?? DateTime.now());
     final body = map['body'] as String? ?? '';
     final sender = map['sender'] as String? ?? '';
+
+    if (map['source'] == ParsedSms.originNotification) {
+      return PaymentNotificationParser.parse(
+        packageName: map['packageName'] as String? ?? '',
+        title: map['title'] as String? ?? '',
+        text: map['text'] as String? ?? body,
+        postedAt: sentAtMs != null ? DateTime.fromMillisecondsSinceEpoch(sentAtMs) : date,
+      );
+    }
 
     // The Dart parser is the source of truth: if it rejects the body (OTP, declined,
     // promo), the native receiver's looser guess is not saved either.

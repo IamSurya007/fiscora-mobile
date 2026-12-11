@@ -55,6 +55,13 @@ class IsarExpenseRepository implements IExpenseRepository {
   }
 
   @override
+  Future<Expense?> getActiveExpense(String id) async {
+    final col = _isar.expenseCollections.where().clientIdEqualTo(id).findFirst();
+    if (col == null || col.isDeleted) return null;
+    return col.toDomain();
+  }
+
+  @override
   Future<void> addExpense(Expense expense) async {
     await _isar.writeAsync((isar) {
       final existing = isar.expenseCollections
