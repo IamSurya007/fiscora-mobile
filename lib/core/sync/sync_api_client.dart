@@ -1,6 +1,6 @@
 import 'dart:convert';
 import 'package:dio/dio.dart';
-import 'package:flutter/foundation.dart' show kDebugMode;
+import 'package:flutter/foundation.dart' show debugPrint, kDebugMode;
 import 'package:firebase_auth/firebase_auth.dart';
 
 class SyncApiClient {
@@ -28,7 +28,7 @@ class SyncApiClient {
             }
           } catch (e) {
             // FirebaseAuth might fail or not be configured in testing
-            print('SyncApiClient Interceptor error: $e');
+            debugPrint('SyncApiClient Interceptor error: $e');
           }
 
           // Request/response bodies hold the user's transactions: never log them in release builds.
@@ -53,37 +53,37 @@ class SyncApiClient {
               curlLines.add("  -d '$bodyStr'");
             }
 
-            print('\n--- SyncApiClient REQUEST ---');
-            print('URL: ${options.method} $fullPath');
-            print('CURL:');
+            debugPrint('\n--- SyncApiClient REQUEST ---');
+            debugPrint('URL: ${options.method} $fullPath');
+            debugPrint('CURL:');
             for (int i = 0; i < curlLines.length; i++) {
               final isLast = i == curlLines.length - 1;
-              print('${curlLines[i]}${isLast ? "" : " \\"}');
+              debugPrint('${curlLines[i]}${isLast ? "" : " \\"}');
             }
-            print('-----------------------------\n');
+            debugPrint('-----------------------------\n');
           } catch (e) {
-            print('SyncApiClient print request log error: $e');
+            debugPrint('SyncApiClient request log error: $e');
           }
 
           return handler.next(options);
         },
         onResponse: (response, handler) {
           if (!kDebugMode) return handler.next(response);
-          print('\n--- SyncApiClient RESPONSE ---');
-          print('Status: ${response.statusCode}');
-          print('Path: ${response.requestOptions.path}');
-          print('Data: ${response.data}');
-          print('------------------------------\n');
+          debugPrint('\n--- SyncApiClient RESPONSE ---');
+          debugPrint('Status: ${response.statusCode}');
+          debugPrint('Path: ${response.requestOptions.path}');
+          debugPrint('Data: ${response.data}');
+          debugPrint('------------------------------\n');
           return handler.next(response);
         },
         onError: (e, handler) {
           if (!kDebugMode) return handler.next(e);
-          print('\n--- SyncApiClient ERROR ---');
-          print('Path: ${e.requestOptions.path}');
-          print('Status: ${e.response?.statusCode}');
-          print('Message: ${e.message}');
-          print('Response Data: ${e.response?.data}');
-          print('---------------------------\n');
+          debugPrint('\n--- SyncApiClient ERROR ---');
+          debugPrint('Path: ${e.requestOptions.path}');
+          debugPrint('Status: ${e.response?.statusCode}');
+          debugPrint('Message: ${e.message}');
+          debugPrint('Response Data: ${e.response?.data}');
+          debugPrint('---------------------------\n');
           return handler.next(e);
         },
       ),
@@ -114,7 +114,7 @@ class SyncApiClient {
         response: response,
       );
     } on DioException catch (e) {
-      print('SyncApiClient.pushBatch failed for $entityType: ${e.message}');
+      debugPrint('SyncApiClient.pushBatch failed for $entityType: ${e.message}');
       rethrow;
     }
   }
@@ -141,7 +141,7 @@ class SyncApiClient {
         response: response,
       );
     } on DioException catch (e) {
-      print('SyncApiClient.pull failed for $entityType: ${e.message}');
+      debugPrint('SyncApiClient.pull failed for $entityType: ${e.message}');
       rethrow;
     }
   }

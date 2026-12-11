@@ -273,7 +273,7 @@ class SyncEngine {
     try {
       ok = await runSyncCycle(forcePull: forcePull);
     } catch (e) {
-      print('SyncEngine: Error in sync cycle: $e');
+      debugPrint('SyncEngine: Error in sync cycle: $e');
       ok = false;
     } finally {
       _isSyncing = false;
@@ -750,7 +750,7 @@ class SyncEngine {
       }
       return (count: total, ok: true, offline: false);
     } catch (e) {
-      print('SyncEngine: Pull failed for $entityType: $e');
+      debugPrint('SyncEngine: Pull failed for $entityType: $e');
       return (count: total, ok: false, offline: classifyPushError(e) == PushErrorKind.network);
     }
   }
@@ -909,7 +909,7 @@ class SyncEngine {
     final remoteIsDeleted = remote['isDeleted'] as bool? ?? false;
 
     if (clientId == null || serverId == null || remoteUpdatedAtStr == null) {
-      print('SyncEngine Warning: skipping invalid remote record for $entityType: '
+      debugPrint('SyncEngine Warning: skipping invalid remote record for $entityType: '
           'id=$serverId, clientId=$clientId, updatedAt=$remoteUpdatedAtStr');
       return;
     }
