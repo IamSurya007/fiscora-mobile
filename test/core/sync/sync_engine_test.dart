@@ -51,6 +51,38 @@ void main() {
       expect(res.action, equals(ConflictResolution.delete));
     });
 
+    test('Remote delete of a record with unsynced local edits is a conflict', () {
+      final res = ConflictResolver.resolve(
+        entityType: 'expense',
+        localIsDirty: true,
+        localVersion: 2,
+        localUpdatedAt: DateTime(2026, 7, 12),
+        localIsDeleted: false,
+        remoteVersion: 3,
+        remoteUpdatedAt: DateTime(2026, 7, 13),
+        remoteIsDeleted: true,
+        localPayload: {'amount': 150.0},
+        remotePayload: {},
+      );
+      expect(res.action, equals(ConflictResolution.conflict));
+    });
+
+    test('Remote delete of a clean local record deletes it', () {
+      final res = ConflictResolver.resolve(
+        entityType: 'expense',
+        localIsDirty: false,
+        localVersion: 2,
+        localUpdatedAt: DateTime(2026, 7, 12),
+        localIsDeleted: false,
+        remoteVersion: 3,
+        remoteUpdatedAt: DateTime(2026, 7, 13),
+        remoteIsDeleted: true,
+        localPayload: {'amount': 150.0},
+        remotePayload: {},
+      );
+      expect(res.action, equals(ConflictResolution.delete));
+    });
+
     test('A pull never overwrites an unsynced local edit (the server flags conflicts)', () {
       final res = ConflictResolver.resolve(
         entityType: 'loan',

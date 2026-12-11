@@ -137,6 +137,9 @@ class _ConflictDetailsSheet extends StatelessWidget {
   Widget build(BuildContext context) {
     final local = jsonDecode(conflict.localPayloadJson) as Map<String, dynamic>;
     final server = jsonDecode(conflict.serverPayloadJson) as Map<String, dynamic>;
+    final serverDeleted = server['__serverDeleted'] == true;
+    final canKeepLocal =
+        !serverDeleted || SyncEngine.restorableAfterRemoteDelete.contains(conflict.entityType);
 
     return SizedBox(
       height: MediaQuery.of(context).size.height * 0.85,
@@ -167,6 +170,17 @@ class _ConflictDetailsSheet extends StatelessWidget {
                   'Record Client ID: ${conflict.clientId}',
                   style: AppTextStyles.caption,
                 ),
+                if (serverDeleted) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    canKeepLocal
+                        ? 'This was deleted on another device, but this device has changes that were never uploaded. '
+                            'Restore it to keep your changes as a new entry, or accept the delete.'
+                        : 'This was deleted on another device, but this device has changes that were never uploaded. '
+                            'It can\'t be restored from here: accept the delete and add it again if you still need it.',
+                    style: AppTextStyles.bodyMedium,
+                  ),
+                ],
               ],
             ),
           ),
@@ -189,8 +203,8 @@ class _ConflictDetailsSheet extends StatelessWidget {
                   Expanded(
                     child: _PayloadColumn(
                       title: 'Server Version',
-                      subtitle: 'Saved on other devices',
-                      payload: server,
+                      subtitle: serverDeleted ? 'Deleted on another device' : 'Saved on other devices',
+                      payload: serverDeleted ? const {} : server,
                       color: AppColors.incomeGreen,
                     ),
                   ),
@@ -212,8 +226,8 @@ class _ConflictDetailsSheet extends StatelessWidget {
                         borderRadius: BorderRadius.circular(12),
                       ),
                     ),
-                    onPressed: () => _resolve(context, useLocal: true),
-                    child: Text('Keep Local', style: AppTextStyles.buttonText),
+                    onPressed: canKeepLocal ? () => _resolve(context, useLocal: true) : null,
+                    child: Text(serverDeleted ? 'Restore Mine' : 'Keep Local', style: AppTextStyles.buttonText),
                   ),
                 ),
                 const SizedBox(width: 12),
@@ -228,7 +242,7 @@ class _ConflictDetailsSheet extends StatelessWidget {
                       ),
                     ),
                     onPressed: () => _resolve(context, useLocal: false),
-                    child: Text('Keep Server'),
+                    child: Text(serverDeleted ? 'Accept Delete' : 'Keep Server'),
                   ),
                 ),
               ],
@@ -243,7 +257,10 @@ class _ConflictDetailsSheet extends StatelessWidget {
     final server = jsonDecode(conflict.serverPayloadJson) as Map<String, dynamic>;
 
     await _isar.write((isar) {
-      if (useLocal) {
+      if (useLocal && server['__serverDeleted'] == true) {
+        // The server keeps deleted records deleted: push the local copy as a new record.
+        SyncEngine.instance.restoreDeletedAsNew(conflict.entityType, conflict.clientId);
+      } else if (useLocal) {
         // Keep local: push it again on top of the server's current version,
         // so the server accepts it instead of reporting the same conflict.
         _setLocalStatus(isar, conflict.entityType, conflict.clientId, SyncStatus.pendingUpdate,
@@ -407,7 +424,9 @@ class _PayloadColumn extends StatelessWidget {
           const SizedBox(height: 2),
           Text(subtitle, style: AppTextStyles.caption),
           const Divider(height: 16),
-          ...payload.entries.where((e) => e.key != 'clientId' && e.key != 'id' && e.key != 'userId' && e.key != 'version').map((entry) {
+          ...payload.entries
+              .where((e) => !e.key.startsWith('__') && e.key != 'clientId' && e.key != 'id' && e.key != 'userId' && e.key != 'version')
+              .map((entry) {
             return Padding(
               padding: const EdgeInsets.only(bottom: 8),
               child: Column(

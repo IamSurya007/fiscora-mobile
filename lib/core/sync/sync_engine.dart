@@ -5,6 +5,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:cloud_firestore/cloud_firestore.dart' show Timestamp;
 import 'package:isar_plus/isar_plus.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../features/expenses/models/expense_model.dart';
 import '../../features/investments/models/investment_model.dart';
@@ -367,6 +368,28 @@ class SyncEngine {
             continue;
           }
 
+          // An edit pushed onto a record deleted elsewhere: the server keeps
+          // it deleted. Ask the user rather than dropping the edit.
+          if (result['isDeleted'] == true && op.operationType == 'update') {
+            final row = _findRow(isar, entityType, op.clientId);
+            if (row != null && !row.isDeleted) {
+              row
+                ..serverId = serverId
+                ..version = serverVersion
+                ..serverUpdatedAt = DateTime.parse(serverUpdatedAtStr)
+                ..syncStatus = SyncStatus.conflict.name;
+              _putRow(isar, row);
+              _raiseConflict(entityType, op.clientId, _syncJsonOf(row), {
+                '__serverDeleted': true,
+                '__serverId': serverId,
+                '__serverVersion': serverVersion,
+                '__serverUpdatedAt': serverUpdatedAtStr,
+              });
+              processedCount++;
+              continue;
+            }
+          }
+
           // An edit made while this op was in flight is still queued: adopt
           // the new base version, but keep the record dirty and don't let
           // the server copy overwrite that newer local edit. Earlier rejected
@@ -594,6 +617,17 @@ class SyncEngine {
 
   void _applyTombstone(String entityType, String clientId) {
     final isar = IsarDatabase.instance.isar;
+    final existing = _findRow(isar, entityType, clientId);
+    if (existing != null && existing.dirty && !existing.isDeleted) {
+      // Deleted elsewhere, edited here and not yet pushed: a conflict.
+      existing.syncStatus = SyncStatus.conflict.name;
+      _putRow(isar, existing);
+      _raiseConflict(entityType, clientId, _syncJsonOf(existing), {
+        '__serverDeleted': true,
+        if (existing.serverId != null) '__serverId': existing.serverId,
+      });
+      return;
+    }
     if (entityType == 'expense') {
       final local = isar.expenseCollections.where().clientIdEqualTo(clientId).findFirst();
       if (local != null) {
@@ -683,6 +717,19 @@ class SyncEngine {
   /// "Keep server" on the conflict screen: applies the server's full record
   /// (every field, every entity type). Call inside an Isar write.
   void applyConflictServerCopy(String entityType, String clientId, Map<String, dynamic> stored) {
+    if (stored['__serverDeleted'] == true) {
+      // Accept the delete: drop the unsynced edits, then tombstone.
+      final isar = IsarDatabase.instance.isar;
+      _deleteOutboxOps(isar, entityType, clientId);
+      final row = _findRow(isar, entityType, clientId);
+      if (row != null) {
+        row.dirty = false;
+        _putRow(isar, row);
+      }
+      _applyTombstone(entityType, clientId);
+      AccountBalances.recomputeAll(isar);
+      return;
+    }
     final payload = Map<String, dynamic>.from(stored)
       ..remove('__serverVersion')
       ..remove('__serverId')
@@ -729,6 +776,15 @@ class SyncEngine {
 
     final remoteUpdatedAt = DateTime.parse(remoteUpdatedAtStr);
     final remotePayload = Map<String, dynamic>.from(remote['payload'] ?? remote);
+    // What a conflict stores as the server side: the payload plus the server
+    // identity, so either choice can be applied later.
+    final conflictServerPayload = {
+      ...remotePayload,
+      if (remoteIsDeleted) '__serverDeleted': true,
+      '__serverId': serverId,
+      '__serverVersion': remoteVersion,
+      '__serverUpdatedAt': remoteUpdatedAtStr,
+    };
 
     if (entityType == 'expense') {
       final local = isar.expenseCollections.where().clientIdEqualTo(clientId).findFirst();
@@ -779,7 +835,7 @@ class SyncEngine {
         local.syncStatus = SyncStatus.synced.name;
         isar.expenseCollections.put(local);
       } else if (res.action == ConflictResolution.conflict) {
-        _saveConflictRecord(entityType, clientId, local.toSyncJson(), remotePayload);
+        _raiseConflict(entityType, clientId, local.toSyncJson(), conflictServerPayload);
         local.syncStatus = SyncStatus.conflict.name;
         isar.expenseCollections.put(local);
       }
@@ -832,7 +888,7 @@ class SyncEngine {
         local.syncStatus = SyncStatus.synced.name;
         isar.loanCollections.put(local);
       } else if (res.action == ConflictResolution.conflict) {
-        _saveConflictRecord(entityType, clientId, local.toSyncJson(), remotePayload);
+        _raiseConflict(entityType, clientId, local.toSyncJson(), conflictServerPayload);
         local.syncStatus = SyncStatus.conflict.name;
         isar.loanCollections.put(local);
       }
@@ -885,7 +941,7 @@ class SyncEngine {
         local.syncStatus = SyncStatus.synced.name;
         isar.investmentCollections.put(local);
       } else if (res.action == ConflictResolution.conflict) {
-        _saveConflictRecord(entityType, clientId, local.toSyncJson(), remotePayload);
+        _raiseConflict(entityType, clientId, local.toSyncJson(), conflictServerPayload);
         local.syncStatus = SyncStatus.conflict.name;
         isar.investmentCollections.put(local);
       }
@@ -942,7 +998,7 @@ class SyncEngine {
         local.syncStatus = SyncStatus.synced.name;
         isar.budgetCollections.put(local);
       } else if (res.action == ConflictResolution.conflict) {
-        _saveConflictRecord(entityType, clientId, local.toSyncJson(), remotePayload);
+        _raiseConflict(entityType, clientId, local.toSyncJson(), conflictServerPayload);
         local.syncStatus = SyncStatus.conflict.name;
         isar.budgetCollections.put(local);
       }
@@ -1001,7 +1057,7 @@ class SyncEngine {
         local.syncStatus = SyncStatus.synced.name;
         isar.categoryRuleCollections.put(local);
       } else if (res.action == ConflictResolution.conflict) {
-        _saveConflictRecord(entityType, clientId, local.toSyncJson(), remotePayload);
+        _raiseConflict(entityType, clientId, local.toSyncJson(), conflictServerPayload);
         local.syncStatus = SyncStatus.conflict.name;
         isar.categoryRuleCollections.put(local);
       }
@@ -1049,7 +1105,7 @@ class SyncEngine {
         local.syncStatus = SyncStatus.synced.name;
         isar.categoryCollections.put(local);
       } else if (res.action == ConflictResolution.conflict) {
-        _saveConflictRecord(entityType, clientId, local.toSyncJson(), remotePayload);
+        _raiseConflict(entityType, clientId, local.toSyncJson(), conflictServerPayload);
         local.syncStatus = SyncStatus.conflict.name;
         isar.categoryCollections.put(local);
       }
@@ -1102,7 +1158,7 @@ class SyncEngine {
         local.syncStatus = SyncStatus.synced.name;
         isar.accountCollections.put(local);
       } else if (res.action == ConflictResolution.conflict) {
-        _saveConflictRecord(entityType, clientId, local.toSyncJson(), remotePayload);
+        _raiseConflict(entityType, clientId, local.toSyncJson(), conflictServerPayload);
         local.syncStatus = SyncStatus.conflict.name;
         isar.accountCollections.put(local);
       }
@@ -1137,6 +1193,130 @@ class SyncEngine {
     );
   }
 
+  /// Entity types whose deleted-elsewhere record can be restored as a new
+  /// record. Others are matched by more than their clientId on the server
+  /// (budgets by month and category) or referenced by clientId from other
+  /// records (accounts, categories), so a copy would not stick or would
+  /// orphan those references.
+  static const restorableAfterRemoteDelete = {'expense', 'loan', 'investment', 'category_rule'};
+
+  /// "Keep mine" for a record deleted on another device. The server never
+  /// brings a deleted record back, so the local copy is pushed as a new
+  /// record (new clientId) and the old one is tombstoned. Call inside an
+  /// Isar write. Returns the new clientId, or null if it can't be restored.
+  String? restoreDeletedAsNew(String entityType, String clientId) {
+    if (!restorableAfterRemoteDelete.contains(entityType)) return null;
+    final isar = IsarDatabase.instance.isar;
+    final copy = _findRow(isar, entityType, clientId);
+    if (copy == null) return null;
+    _deleteOutboxOps(isar, entityType, clientId);
+
+    final newClientId = const Uuid().v4();
+    switch (copy) {
+      case ExpenseCollection r:
+        r.id = isar.expenseCollections.autoIncrement();
+      case LoanCollection r:
+        r.id = isar.loanCollections.autoIncrement();
+      case InvestmentCollection r:
+        r.id = isar.investmentCollections.autoIncrement();
+      case CategoryRuleCollection r:
+        r.id = isar.categoryRuleCollections.autoIncrement();
+      default:
+        return null;
+    }
+    copy
+      ..clientId = newClientId
+      ..serverId = null
+      ..serverUpdatedAt = null
+      ..version = 1
+      ..dirty = true
+      ..isDeleted = false
+      ..syncStatus = SyncStatus.pendingCreate.name
+      ..updatedAt = DateTime.now().toUtc();
+    _putRow(isar, copy);
+    enqueue(
+      isar: isar,
+      entityType: entityType,
+      clientId: newClientId,
+      operationType: 'create',
+      payload: _syncJsonOf(copy),
+    );
+
+    final old = _findRow(isar, entityType, clientId);
+    if (old != null) {
+      old
+        ..isDeleted = true
+        ..dirty = false
+        ..syncStatus = SyncStatus.synced.name;
+      _putRow(isar, old);
+    }
+    return newClientId;
+  }
+
+  SyncMetadataMixin? _findRow(Isar isar, String entityType, String clientId) {
+    return switch (entityType) {
+      'expense' => isar.expenseCollections.where().clientIdEqualTo(clientId).findFirst(),
+      'loan' => isar.loanCollections.where().clientIdEqualTo(clientId).findFirst(),
+      'investment' => isar.investmentCollections.where().clientIdEqualTo(clientId).findFirst(),
+      'budget' => isar.budgetCollections.where().clientIdEqualTo(clientId).findFirst(),
+      'category_rule' => isar.categoryRuleCollections.where().clientIdEqualTo(clientId).findFirst(),
+      'category' => isar.categoryCollections.where().clientIdEqualTo(clientId).findFirst(),
+      'account' => isar.accountCollections.where().clientIdEqualTo(clientId).findFirst(),
+      _ => null,
+    };
+  }
+
+  void _putRow(Isar isar, SyncMetadataMixin row) {
+    switch (row) {
+      case ExpenseCollection r:
+        isar.expenseCollections.put(r);
+      case LoanCollection r:
+        isar.loanCollections.put(r);
+      case InvestmentCollection r:
+        isar.investmentCollections.put(r);
+      case BudgetCollection r:
+        isar.budgetCollections.put(r);
+      case CategoryRuleCollection r:
+        isar.categoryRuleCollections.put(r);
+      case CategoryCollection r:
+        isar.categoryCollections.put(r);
+      case AccountCollection r:
+        isar.accountCollections.put(r);
+    }
+  }
+
+  Map<String, dynamic> _syncJsonOf(SyncMetadataMixin row) {
+    return switch (row) {
+      ExpenseCollection r => r.toSyncJson(),
+      LoanCollection r => r.toSyncJson(),
+      InvestmentCollection r => r.toSyncJson(),
+      BudgetCollection r => r.toSyncJson(),
+      CategoryRuleCollection r => r.toSyncJson(),
+      CategoryCollection r => r.toSyncJson(),
+      AccountCollection r => r.toSyncJson(),
+      _ => <String, dynamic>{},
+    };
+  }
+
+  void _deleteOutboxOps(Isar isar, String entityType, String clientId) {
+    final ops = isar.outboxOperations.where().clientIdEqualTo(clientId).findAll();
+    for (final op in ops.where((o) => o.entityType == entityType)) {
+      isar.outboxOperations.delete(op.id);
+    }
+  }
+
+  /// Records a conflict for the user to resolve. Pending pushes for the record
+  /// are dropped: whichever side the user keeps is pushed (or applied) then.
+  void _raiseConflict(
+    String entityType,
+    String clientId,
+    Map<String, dynamic> localPayload,
+    Map<String, dynamic> serverPayload,
+  ) {
+    _deleteOutboxOps(IsarDatabase.instance.isar, entityType, clientId);
+    _saveConflictRecord(entityType, clientId, localPayload, serverPayload);
+  }
+
   void _saveConflictRecord(
     String entityType,
     String clientId,
@@ -1144,7 +1324,9 @@ class SyncEngine {
     Map<String, dynamic> remotePayload,
   ) {
     final isar = IsarDatabase.instance.isar;
-    final newId = isar.conflictRecords.autoIncrement();
+    // clientId is a unique index: a newer conflict for the record replaces the old one.
+    final previous = isar.conflictRecords.where().clientIdEqualTo(clientId).findFirst();
+    final newId = previous?.id ?? isar.conflictRecords.autoIncrement();
     final conf = ConflictRecord()
       ..id = newId
       ..entityType = entityType
