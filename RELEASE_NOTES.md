@@ -1,3 +1,24 @@
+# Fiscora Release Notes - v1.2.0+8
+
+> Deploy the matching `fiscora-api` (database migrations, transactional sync batches) before or with this release.
+
+## ✨ New
+
+### 📲 UPI App Capture
+- **Payments made in UPI apps are captured from their notifications.** Turn it on in Profile › *UPI App Capture* and allow notification access when Android asks.
+- Captured payments land in the review inbox, labelled **UPI APP**, so you can keep, edit or delete them.
+- It's off by default, and only payment notifications are read.
+
+## 🐛 Bug Fixes
+
+### 🔄 Sync
+- **See changes that didn't sync.** Changes the server refused are listed with the reason, and you can retry or discard each one.
+- Sync gives up after 15 seconds when the server is slow, and stops trying once it's unreachable, instead of hanging.
+- Deleting a record on another device while it has unsynced edits here now raises a conflict instead of losing the edits.
+- A record that can't be read no longer stops the rest of the download.
+- Changes the server keeps refusing stop retrying after 10 failures.
+
+
 # Fiscora Release Notes - v1.1.1+7
 
 > Deploy the matching `fiscora-api` (AI assistant fixes) before or with this release.
