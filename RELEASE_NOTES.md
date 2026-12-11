@@ -7,7 +7,7 @@
 ### 📲 UPI App Capture
 - **Payments made in UPI apps are captured from their notifications.** Turn it on in Profile › *UPI App Capture* and allow notification access when Android asks.
 - Captured payments land in the review inbox, labelled **UPI APP**, so you can keep, edit or delete them.
-- It's off by default, and only payment notifications are read.
+- It's off until you allow notification access. Only notifications from UPI apps that mention a rupee amount are read.
 
 ## 🐛 Bug Fixes
 
