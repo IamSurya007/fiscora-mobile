@@ -10,6 +10,7 @@ import '../../../core/constants/app_spacing.dart';
 import '../../../core/providers/repository_providers.dart';
 import '../../../core/services/excel_export_service.dart';
 import '../../../core/services/privacy_service.dart';
+import '../../../core/services/sms_parser_service.dart';
 import '../../../features/expenses/services/expense_providers.dart';
 import '../../../features/loans/services/loan_providers.dart';
 import '../../../features/investments/services/investment_providers.dart';
@@ -31,14 +32,20 @@ class ProfileScreen extends ConsumerStatefulWidget {
   ConsumerState<ProfileScreen> createState() => _ProfileScreenState();
 }
 
-class _ProfileScreenState extends ConsumerState<ProfileScreen> {
+class _ProfileScreenState extends ConsumerState<ProfileScreen> with WidgetsBindingObserver {
   bool _smsGranted = false;
+  bool _notificationAccess = false;
+  final _captureService = SmsParserService();
   String _appVersion = 'v1.0.3';
+  // Rejected/failed changes and conflicts: shown as a badge on "Sync & Conflicts".
+  late final Stream<int> _syncIssues = SyncEngine.instance.watchSyncIssueCount();
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _checkSmsPermission();
+    _checkNotificationAccess();
     _loadAppVersion();
   }
 
@@ -52,6 +59,59 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
       }
     } catch (_) {
       // Fallback to default
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  // Notification access is granted in system settings: re-check on return.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _checkSmsPermission();
+      _checkNotificationAccess();
+    }
+  }
+
+  Future<void> _checkNotificationAccess() async {
+    final granted = await _captureService.isNotificationAccessGranted();
+    if (mounted) setState(() => _notificationAccess = granted);
+  }
+
+  /// Explains what is read before sending the user to system settings, as
+  /// Play's prominent-disclosure rules require.
+  Future<void> _handleNotificationCapture() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(_notificationAccess ? 'Turn off UPI app capture?' : 'Capture UPI app payments'),
+        content: Text(
+          _notificationAccess
+              ? 'Fiscora will stop reading payment notifications. Turn off Fiscora on the next screen.'
+              : 'From January 2027 many banks no longer send an SMS for payments of ₹500 or less. '
+                  'Fiscora can record those from the payment notifications of Google Pay, PhonePe, Paytm, '
+                  'BHIM, CRED, Navi and MobiKwik.\n\n'
+                  'Only those apps\' notifications are read, on this phone. Fiscora keeps the amount, '
+                  'the payee and the time, never the notification text, and ignores every other app. '
+                  'Captured payments wait in your review inbox.\n\n'
+                  'On the next screen, allow Notification access for Fiscora. You can turn it off there at any time.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Not now')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Open settings')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    final opened = await _captureService.openNotificationAccessSettings();
+    if (!opened && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Open Settings → Notifications → Notification access, then allow Fiscora.'),
+      ));
     }
   }
 
@@ -451,43 +511,23 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                     icon: Icons.sms_rounded,
                     label: 'SMS Auto-Capture',
                     sublabel: _smsGranted ? 'Active — transactions captured automatically' : 'Tap to grant SMS permission',
-                    trailing: _smsGranted
-                        ? Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                            decoration: BoxDecoration(
-                              color: AppColors.incomeGreen.withOpacity(0.12),
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Text(
-                              'ON',
-                              style: AppTextStyles.caption.copyWith(
-                                color: AppColors.incomeGreen,
-                                fontWeight: FontWeight.w800,
-                                fontSize: 11,
-                              ),
-                            ),
-                          )
-                        : Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                            decoration: BoxDecoration(
-                              color: AppColors.expenseRed.withOpacity(0.1),
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Text(
-                              'OFF',
-                              style: AppTextStyles.caption.copyWith(
-                                color: AppColors.expenseRed,
-                                fontWeight: FontWeight.w800,
-                                fontSize: 11,
-                              ),
-                            ),
-                          ),
+                    trailing: _StatusBadge(on: _smsGranted),
                     onTap: () async {
                       if (!_smsGranted) {
                         await openAppSettings();
                         await _checkSmsPermission();
                       }
                     },
+                  ),
+                  const Divider(height: 1, color: AppColors.borderLight),
+                  _MenuItem(
+                    icon: Icons.notifications_active_rounded,
+                    label: 'UPI App Capture',
+                    sublabel: _notificationAccess
+                        ? 'Active — small UPI payments captured from app notifications'
+                        : 'Catch payments under ₹500 that banks no longer SMS',
+                    trailing: _StatusBadge(on: _notificationAccess),
+                    onTap: _handleNotificationCapture,
                   ),
                   const Divider(height: 1, color: AppColors.borderLight),
                   _MenuItem(
@@ -557,16 +597,40 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                     onTap: () => _handleExport(context),
                   ),
                   const Divider(height: 1, color: AppColors.borderLight),
-                  _MenuItem(
-                    icon: Icons.sync_problem_rounded,
-                    label: 'Sync & Conflicts',
-                    sublabel: 'View and resolve sync conflicts',
-                    onTap: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (context) => const ConflictResolutionScreen(),
-                        ),
+                  StreamBuilder<int>(
+                    stream: _syncIssues,
+                    builder: (context, snap) {
+                      final issues = snap.data ?? 0;
+                      return _MenuItem(
+                        icon: Icons.sync_problem_rounded,
+                        label: 'Sync & Conflicts',
+                        sublabel: issues == 0
+                            ? 'View and resolve sync conflicts'
+                            : '$issues item${issues == 1 ? '' : 's'} not synced — tap to review',
+                        trailing: issues == 0
+                            ? null
+                            : Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: AppColors.expenseRed,
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Text(
+                                  '$issues',
+                                  style: AppTextStyles.caption.copyWith(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                        onTap: () {
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (context) => const ConflictResolutionScreen(),
+                            ),
+                          );
+                        },
                       );
                     },
                   ),
@@ -781,6 +845,27 @@ class _SummaryStat extends StatelessWidget {
             style: AppTextStyles.caption.copyWith(fontSize: 11),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _StatusBadge extends StatelessWidget {
+  final bool on;
+  const _StatusBadge({required this.on});
+
+  @override
+  Widget build(BuildContext context) {
+    final color = on ? AppColors.incomeGreen : AppColors.expenseRed;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withOpacity(on ? 0.12 : 0.1),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Text(
+        on ? 'ON' : 'OFF',
+        style: AppTextStyles.caption.copyWith(color: color, fontWeight: FontWeight.w800, fontSize: 11),
       ),
     );
   }

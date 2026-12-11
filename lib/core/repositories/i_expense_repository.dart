@@ -3,9 +3,7 @@ import '../../features/expenses/models/expense_model.dart';
 
 /// Contract for all expense + budget data operations.
 ///
-/// Implementations:
-///   - [FirestoreExpenseRepository]  (current, uses cloud_firestore)
-///   - IsarExpenseRepository         (future, offline-first with Isar + REST)
+/// Implementation: IsarExpenseRepository (offline-first, Isar + REST sync).
 ///
 /// Providers depend ONLY on this interface. To swap the backend, update
 /// [repositoryProviders.dart] — nothing else changes.
@@ -27,6 +25,9 @@ abstract interface class IExpenseRepository {
     required DateTime date,
     Duration window = const Duration(minutes: 3),
   });
+  /// The expense with [id], or null if there is none or it was deleted.
+  Future<Expense?> getActiveExpense(String id);
+
   Future<void> updateExpense(Expense expense);
   Future<void> deleteExpense(String id);
 

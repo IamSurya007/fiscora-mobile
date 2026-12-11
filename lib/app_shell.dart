@@ -193,7 +193,7 @@ class _AppShellState extends ConsumerState<AppShell>
       ref.read(expenseRepositoryProvider),
       ref.read(accountRepositoryProvider),
     );
-    final expense = await importer.import(txn, note: 'Auto-captured from SMS');
+    final expense = await importer.import(txn, note: SmsImportService.captureNote(txn));
     if (expense == null) return false;
 
     if (showToast && mounted) {
