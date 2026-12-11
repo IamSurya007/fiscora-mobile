@@ -194,7 +194,11 @@ class _NotSyncedCard extends StatelessWidget {
         ],
       ),
     );
-    if (ok == true) await SyncEngine.instance.discardStuckOperation(op.id);
+    if (ok == true) {
+      await SyncEngine.instance.discardStuckOperation(op.id);
+      // Fetches the server copy back for a record the server already had.
+      SyncEngine.instance.triggerSync(immediate: true);
+    }
   }
 
   @override
@@ -244,7 +248,10 @@ class _NotSyncedCard extends StatelessWidget {
                   child: const Text('Discard', style: TextStyle(color: AppColors.expenseRed)),
                 ),
                 TextButton(
-                  onPressed: () => SyncEngine.instance.retryStuckOperation(op.id),
+                  onPressed: () async {
+                    await SyncEngine.instance.retryStuckOperation(op.id);
+                    SyncEngine.instance.triggerSync(immediate: true);
+                  },
                   child: const Text('Retry'),
                 ),
               ],

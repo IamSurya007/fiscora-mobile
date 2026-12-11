@@ -67,6 +67,14 @@ class SyncEngine {
 
   SyncEngine._(this._apiClient);
 
+  /// An engine that doesn't listen to connectivity, for tests.
+  @visibleForTesting
+  SyncEngine.forTesting(this._apiClient);
+
+  /// Makes [instance] return [engine] (null resets it), for tests.
+  @visibleForTesting
+  static set instanceForTesting(SyncEngine? engine) => _instance = engine;
+
   static SyncEngine get instance {
     if (_instance == null) {
       throw StateError('SyncEngine has not been initialized. Call init() first.');
@@ -174,7 +182,7 @@ class SyncEngine {
   }
 
   /// Queues a rejected or dead change again, with the record as it is now
-  /// (the user may have fixed it since).
+  /// (the user may have fixed it since). Call [triggerSync] to push it.
   Future<void> retryStuckOperation(int opId) async {
     final isar = IsarDatabase.instance.isar;
     isar.write((isar) {
@@ -199,7 +207,6 @@ class SyncEngine {
         _putRow(isar, row);
       }
     });
-    triggerSync(immediate: true);
   }
 
   /// Drops a rejected or dead change. A record the server never had is
@@ -207,7 +214,6 @@ class SyncEngine {
   /// the next sync.
   Future<void> discardStuckOperation(int opId) async {
     final isar = IsarDatabase.instance.isar;
-    var refetch = false;
     isar.write((isar) {
       final op = isar.outboxOperations.get(opId);
       if (op == null || !op.isStuck) return;
@@ -238,12 +244,10 @@ class SyncEngine {
             ..lastPulledAt = null;
           isar.syncStates.put(state);
         }
-        refetch = true;
       }
       _putRow(isar, row);
       AccountBalances.recomputeAll(isar);
     });
-    if (refetch) triggerSync(immediate: true);
   }
 
   bool _suspended = false;
@@ -330,12 +334,20 @@ class SyncEngine {
     isar.outboxOperations.put(op);
   }
 
-  DateTime _calculateNextRetryAt(int attemptCount) {
+  /// Backoff before retry number [attemptCount]: 2s doubling, capped at 5 min
+  /// (before jitter).
+  @visibleForTesting
+  static Duration retryDelay(int attemptCount) {
     const base = 2; // base delay in seconds
     const maxDelay = 300; // cap at 5 minutes
-    final delaySecs = (base * (1 << attemptCount)).clamp(base, maxDelay);
-    final jitter = DateTime.now().millisecond % 5;
-    return DateTime.now().toUtc().add(Duration(seconds: delaySecs + jitter));
+    // Shifting past ~62 overflows; the cap is reached long before.
+    final delaySecs = (base * (1 << attemptCount.clamp(0, 20))).clamp(base, maxDelay);
+    return Duration(seconds: delaySecs);
+  }
+
+  DateTime _calculateNextRetryAt(int attemptCount) {
+    final jitter = Duration(seconds: DateTime.now().millisecond % 5);
+    return DateTime.now().toUtc().add(retryDelay(attemptCount) + jitter);
   }
 
   /// Cycles never overlap, so an op still marked inFlight when a cycle starts
@@ -392,7 +404,7 @@ class SyncEngine {
       if (outcome.networkError) {
         // The server is unreachable: the other entity types would only wait
         // out the same timeout. They stay queued for the next cycle.
-        debugPrint('SyncEngine: server unreachable, postponing ${entries.length - i - 1} more entity pushes');
+        debugPrint('SyncEngine: server unreachable, stopping the push');
         _lastPushHitNetworkError = true;
         break;
       }

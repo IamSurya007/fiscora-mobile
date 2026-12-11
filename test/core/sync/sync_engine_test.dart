@@ -131,21 +131,4 @@ void main() {
       expect(res.action, equals(ConflictResolution.useLocal));
     });
   });
-
-  group('Outbox Retry Policy Test', () {
-    test('Exponential retry calculation has correct backoff bounds', () {
-      int calculateDelaySecs(int attemptCount) {
-        const base = 2;
-        const maxDelay = 300;
-        return (base * (1 << attemptCount)).clamp(base, maxDelay);
-      }
-
-      expect(calculateDelaySecs(0), equals(2));
-      expect(calculateDelaySecs(1), equals(4));
-      expect(calculateDelaySecs(2), equals(8));
-      expect(calculateDelaySecs(3), equals(16));
-      expect(calculateDelaySecs(8), equals(300)); // Cap at 300 seconds (5 min)
-      expect(calculateDelaySecs(12), equals(300));
-    });
-  });
 }
