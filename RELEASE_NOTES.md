@@ -1,3 +1,33 @@
+# Fiscora Release Notes - v1.3.0+9
+
+> Deploy the matching `fiscora-api` (business cards, month review) before or with this release.
+
+## ✨ New
+
+### 📇 Business Card
+- **Share your contact details by QR code, contact file or link.** Find it in Profile › *Business card*. It starts from your business profile, and you can pick a colour.
+- The link is off until you turn it on.
+
+### 📅 Month in Review
+- A month in progress is compared with the same days of last month, not the whole month.
+- Shows your average spend per day and the days you spent nothing.
+
+## 🐛 Bug Fixes
+
+### 🔒 Sign Out
+- **Sign out is instant.** Clean-up no longer keeps you waiting.
+
+### 🧮 Totals
+- **Every screen now adds up the same way.** Transfers, business entries and items marked "don't count" no longer change personal totals.
+- Budgets show spending outside your budgets separately.
+
+### 💬 SMS Import
+- Reworked how bank messages are read: amounts, merchants, accounts and balances.
+
+### 📱 Layout
+- Screens no longer overflow on small phones or with large text, and long amounts shrink to fit.
+
+
 # Fiscora Release Notes - v1.2.0+8
 
 > Deploy the matching `fiscora-api` (database migrations, transactional sync batches) before or with this release.
