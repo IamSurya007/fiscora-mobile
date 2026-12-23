@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:intl/intl.dart';
 import '../../../../core/constants/app_colors.dart';
 import '../../../../core/constants/app_text_styles.dart';
 import '../../../../core/constants/app_spacing.dart';
@@ -12,6 +11,9 @@ import '../../../expenses/services/expense_providers.dart';
 import '../../models/account_model.dart';
 import '../../services/account_providers.dart';
 import 'add_edit_account_sheet.dart';
+import 'package:fiscora/core/utils/money.dart';
+import 'package:fiscora/core/widgets/amount_text.dart';
+import 'package:fiscora/core/services/amount_privacy.dart';
 
 class AccountDetailScreen extends ConsumerWidget {
   final Account account;
@@ -159,7 +161,8 @@ class AccountDetailScreen extends ConsumerWidget {
         ) ??
         account;
 
-    final fmt = NumberFormat('#,##,###');
+    final fmt = const MoneyFormat();
+    final hide = ref.watch(hideAmountsProvider);
     final cardColor = Color(liveAccount.colorValue);
 
     return Scaffold(
@@ -211,7 +214,7 @@ class AccountDetailScreen extends ConsumerWidget {
                   borderRadius: BorderRadius.circular(24),
                   boxShadow: [
                     BoxShadow(
-                      color: cardColor.withOpacity(0.3),
+                      color: cardColor.withValues(alpha: 0.3),
                       blurRadius: 20,
                       offset: const Offset(0, 8),
                     ),
@@ -221,60 +224,70 @@ class AccountDetailScreen extends ConsumerWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Row(
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.all(8),
-                              decoration: BoxDecoration(
-                                color: Colors.white.withOpacity(0.2),
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                              child: Icon(liveAccount.type.icon, color: Colors.white, size: 20),
-                            ),
-                            const SizedBox(width: 10),
-                            Text(
-                              liveAccount.type.displayName.toUpperCase(),
-                              style: AppTextStyles.label.copyWith(
-                                color: Colors.white.withOpacity(0.8),
-                                fontSize: 11,
-                                letterSpacing: 1.0,
-                              ),
-                            ),
-                          ],
+                        Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.2),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Icon(liveAccount.type.icon, color: Colors.white, size: 20),
                         ),
-                        if (liveAccount.institution.isNotEmpty)
-                          Container(
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            liveAccount.type.displayName.toUpperCase(),
+                            style: AppTextStyles.label.copyWith(
+                              color: Colors.white.withValues(alpha: 0.8),
+                              fontSize: 11,
+                              letterSpacing: 1.0,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        // Accounts made from SMS use the bank as their name too.
+                        if (liveAccount.institution.isNotEmpty &&
+                            liveAccount.institution != liveAccount.name) ...[
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Container(
                             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                             decoration: BoxDecoration(
-                              color: Colors.white.withOpacity(0.15),
+                              color: Colors.white.withValues(alpha: 0.15),
                               borderRadius: BorderRadius.circular(12),
                             ),
-                            child: Text(
-                              liveAccount.institution,
-                              style: AppTextStyles.caption.copyWith(color: Colors.white),
+                              child: Text(
+                                liveAccount.institution,
+                                style: AppTextStyles.caption.copyWith(color: Colors.white),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
                             ),
                           ),
+                        ],
                       ],
                     ),
                     const SizedBox(height: AppSpacing.lg),
                     Text(
                       liveAccount.isCreditCard ? 'Outstanding Balance' : 'Current Balance',
-                      style: AppTextStyles.caption.copyWith(color: Colors.white.withOpacity(0.7)),
+                      style: AppTextStyles.caption.copyWith(color: Colors.white.withValues(alpha: 0.7)),
                     ),
                     const SizedBox(height: 4),
                     Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      crossAxisAlignment: CrossAxisAlignment.end,
                       children: [
-                        Text(
-                          '₹${fmt.format(liveAccount.currentBalance)}',
-                          style: AppTextStyles.balanceLarge.copyWith(
-                            color: Colors.white,
-                            fontSize: 36,
+                        Expanded(
+                          child: AmountText(
+                            liveAccount.isBalanceUnknown
+                                ? 'Not known yet'
+                                : maskAmount(hide, '₹${fmt.format(liveAccount.currentBalance)}'),
+                            style: AppTextStyles.balanceLarge.copyWith(
+                              color: Colors.white,
+                              fontSize: 36,
+                            ),
                           ),
                         ),
+                        const SizedBox(width: 12),
                         GestureDetector(
                           onTap: () => _showBalanceOverrideDialog(context, ref),
                           child: Container(
@@ -288,7 +301,7 @@ class AccountDetailScreen extends ConsumerWidget {
                                 const Icon(Icons.sync_rounded, size: 14, color: AppColors.primaryNavy),
                                 const SizedBox(width: 4),
                                 Text(
-                                  'Adjust',
+                                  liveAccount.isBalanceUnknown ? 'Set balance' : 'Adjust',
                                   style: AppTextStyles.caption.copyWith(
                                     color: AppColors.primaryNavy,
                                     fontWeight: FontWeight.bold,
@@ -306,7 +319,7 @@ class AccountDetailScreen extends ConsumerWidget {
                         borderRadius: BorderRadius.circular(4),
                         child: LinearProgressIndicator(
                           value: (liveAccount.currentBalance / liveAccount.creditLimit).clamp(0.0, 1.0),
-                          backgroundColor: Colors.white.withOpacity(0.2),
+                          backgroundColor: Colors.white.withValues(alpha: 0.2),
                           color: Colors.white,
                           minHeight: 6,
                         ),
@@ -315,13 +328,19 @@ class AccountDetailScreen extends ConsumerWidget {
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          Text(
-                            'Available: ₹${fmt.format(liveAccount.availableCredit)}',
-                            style: AppTextStyles.caption.copyWith(color: Colors.white.withOpacity(0.8)),
+                          Expanded(
+                            child: AmountText(
+                              'Available: ${maskAmount(hide, '₹${fmt.format(liveAccount.availableCredit)}')}',
+                              style: AppTextStyles.caption.copyWith(color: Colors.white.withValues(alpha: 0.8)),
+                            ),
                           ),
-                          Text(
-                            'Limit: ₹${fmt.format(liveAccount.creditLimit)}',
-                            style: AppTextStyles.caption.copyWith(color: Colors.white.withOpacity(0.8)),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: AmountText(
+                              'Limit: ${maskAmount(hide, '₹${fmt.format(liveAccount.creditLimit)}')}',
+                              alignment: Alignment.centerRight,
+                              style: AppTextStyles.caption.copyWith(color: Colors.white.withValues(alpha: 0.8)),
+                            ),
                           ),
                         ],
                       ),
@@ -348,7 +367,8 @@ class AccountDetailScreen extends ConsumerWidget {
               skipLoadingOnReload: true,
               data: (expenses) {
                 final accountExpenses = expenses
-                    .where((e) => e.accountId == liveAccount.id)
+                    // Both sides of a transfer change this balance.
+                    .where((e) => e.accountId == liveAccount.id || e.transferAccountId == liveAccount.id)
                     .toList();
 
                 if (accountExpenses.isEmpty) {
@@ -357,7 +377,7 @@ class AccountDetailScreen extends ConsumerWidget {
                       padding: const EdgeInsets.all(AppSpacing.xl),
                       child: Column(
                         children: [
-                          const Text('💳', style: TextStyle(fontSize: 40)),
+                          const Icon(Icons.credit_card_rounded, size: 40, color: AppColors.mutedText),
                           const SizedBox(height: AppSpacing.sm),
                           Text('No transactions for this account', style: AppTextStyles.h3),
                           const SizedBox(height: 4),

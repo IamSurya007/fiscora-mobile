@@ -6,6 +6,7 @@ import '../../core/constants/app_colors.dart';
 import '../../core/constants/app_spacing.dart';
 import '../../core/constants/app_text_styles.dart';
 import '../../core/providers/repository_providers.dart';
+import 'package:fiscora/core/utils/money.dart';
 
 /// One expected payment: a detected subscription/recurring charge, a credit
 /// card bill (from the card's due day) or a loan due date.
@@ -39,7 +40,7 @@ class UpcomingBillsScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final bills = ref.watch(upcomingBillsProvider);
-    final fmt = NumberFormat('#,##,###');
+    final fmt = const MoneyFormat();
 
     return Scaffold(
       backgroundColor: AppColors.pageBackground,

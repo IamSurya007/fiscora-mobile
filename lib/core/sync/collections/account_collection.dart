@@ -17,6 +17,11 @@ class AccountCollection with SyncMetadataMixin {
 
   /// Balance before any recorded transaction; null until first computed.
   double? openingBalance;
+
+  /// When [currentBalance] was last known to be true: the user typed it or a
+  /// bank SMS reported it. Transactions imported from before then are already
+  /// part of it. On this device only.
+  DateTime? balanceAsOf;
   late double creditLimit;
   int? statementDay;
   int? dueDay;
@@ -43,6 +48,7 @@ class AccountCollection with SyncMetadataMixin {
       ..institution = account.institution
       ..currentBalance = account.currentBalance
       ..openingBalance = account.openingBalance
+      ..balanceAsOf = account.balanceAsOf
       ..creditLimit = account.creditLimit
       ..statementDay = account.statementDay
       ..dueDay = account.dueDay
@@ -74,6 +80,7 @@ class AccountCollection with SyncMetadataMixin {
       institution: institution,
       currentBalance: currentBalance,
       openingBalance: openingBalance,
+      balanceAsOf: balanceAsOf,
       creditLimit: creditLimit,
       statementDay: statementDay,
       dueDay: dueDay,

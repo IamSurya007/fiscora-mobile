@@ -6,6 +6,8 @@ import '../../core/constants/app_colors.dart';
 import '../../core/constants/app_spacing.dart';
 import '../../core/constants/app_text_styles.dart';
 import '../../core/providers/repository_providers.dart';
+import 'package:fiscora/core/utils/money.dart';
+import 'package:fiscora/core/widgets/amount_text.dart';
 
 /// Month in review from the API: totals vs last month, the categories that
 /// moved most and the biggest purchases (same rules as the web page).
@@ -24,14 +26,23 @@ class MonthReviewScreen extends ConsumerStatefulWidget {
 
 class _MonthReviewScreenState extends ConsumerState<MonthReviewScreen> {
   DateTime _month = DateTime(DateTime.now().year, DateTime.now().month);
-  final _fmt = NumberFormat('#,##,###');
+  final _fmt = const MoneyFormat();
 
   String get _key => DateFormat('yyyy-MM').format(_month);
   String _inr(num v) => '₹${_fmt.format(v.abs())}';
 
-  String _change(num? pct) {
-    if (pct == null) return 'no data last month';
-    return '${pct > 0 ? '▲' : pct < 0 ? '▼' : ''} ${pct.abs()}% vs last month';
+  /// A month in progress is compared with the same days of the month before.
+  String _against(Map<String, dynamic> r) {
+    final last = DateFormat('MMM').format(DateTime(_month.year, _month.month - 1));
+    final days = r['daysElapsed'] as num?;
+    if (r['comparedWith'] != 'sameDays' || days == null) return last;
+    return days == 1 ? '1 $last' : '1–$days $last';
+  }
+
+  String _change(num? pct, String against) {
+    if (pct == null) return 'nothing in $against to compare';
+    if (pct == 0) return 'same as $against';
+    return '${pct.abs()}% ${pct > 0 ? 'more' : 'less'} than $against';
   }
 
   @override
@@ -65,8 +76,21 @@ class _MonthReviewScreenState extends ConsumerState<MonthReviewScreen> {
           Expanded(
             child: review.when(
               loading: () => const Center(child: CircularProgressIndicator(color: AppColors.accent)),
-              error: (_, __) => const Center(child: Text("Couldn't load the review. Check your connection.")),
+              error: (_, __) => Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Text("Couldn't load the review. Check your connection."),
+                    const SizedBox(height: AppSpacing.sm),
+                    OutlinedButton(
+                      onPressed: () => ref.invalidate(monthReviewProvider(_key)),
+                      child: const Text('Try again'),
+                    ),
+                  ],
+                ),
+              ),
               data: (r) {
+                final against = _against(r);
                 final spent = (r['spent'] as num? ?? 0);
                 final income = (r['income'] as num? ?? 0);
                 final net = (r['net'] as num? ?? 0);
@@ -77,20 +101,27 @@ class _MonthReviewScreenState extends ConsumerState<MonthReviewScreen> {
                 return ListView(
                   padding: const EdgeInsets.all(AppSpacing.screenPadding),
                   children: [
-                    _stat('Spent', _inr(spent), _change(r['spentChangePct'] as num?), AppColors.expenseRed),
-                    _stat('Income', _inr(income), _change(r['incomeChangePct'] as num?), AppColors.incomeGreen),
+                    _stat('Spent', _inr(spent), _change(r['spentChangePct'] as num?, against), AppColors.expenseRed),
+                    _stat('Income', _inr(income), _change(r['incomeChangePct'] as num?, against), AppColors.incomeGreen),
                     _stat(
-                      'Saved',
-                      '${net < 0 ? '-' : ''}${_inr(net)}',
-                      r['savingsRate'] == null ? 'no income recorded' : '${r['savingsRate']}% of income',
+                      net >= 0 ? 'Saved' : 'Overspent',
+                      _inr(net),
+                      r['savingsRate'] == null
+                          ? 'no income recorded'
+                          : net >= 0
+                              ? '${r['savingsRate']}% of income'
+                              : 'more than you earned',
                       net >= 0 ? AppColors.incomeGreen : AppColors.expenseRed,
                     ),
                     if (up != null)
                       _note('${up['name']} went up the most: ${_inr(up['spent'] as num)} '
-                          '(${_inr(up['change'] as num)} more).'),
+                          '(${_inr(up['change'] as num)} more than $against).'),
                     if (down != null)
                       _note('${down['name']} dropped the most: ${_inr(down['spent'] as num)} '
-                          '(${_inr(down['change'] as num)} less).'),
+                          '(${_inr(down['change'] as num)} less than $against).'),
+                    if (r['noSpendDays'] is num && r['dailyAverage'] is num)
+                      _note('About ${_inr((r['dailyAverage'] as num).round())} a day. You spent nothing on '
+                          '${r['noSpendDays']} of ${r['daysElapsed']} days.'),
                     const SizedBox(height: AppSpacing.md),
                     Text('Top categories', style: AppTextStyles.h3),
                     for (final c in cats)
@@ -105,7 +136,7 @@ class _MonthReviewScreenState extends ConsumerState<MonthReviewScreen> {
                       ListTile(
                         contentPadding: EdgeInsets.zero,
                         title: Text('${b['merchant']}'),
-                        subtitle: Text('${b['date']} · ${b['category']}', style: AppTextStyles.caption),
+                        subtitle: Text('${DateFormat('d MMM').format(DateTime.parse('${b['date']}'))} · ${b['category']}', style: AppTextStyles.caption),
                         trailing: Text(_inr(b['amount'] as num), style: AppTextStyles.labelBold),
                       ),
                   ],
@@ -123,13 +154,16 @@ class _MonthReviewScreenState extends ConsumerState<MonthReviewScreen> {
           padding: const EdgeInsets.all(AppSpacing.md),
           child: Row(
             children: [
-              Expanded(child: Text(label, style: AppTextStyles.label)),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Text(value, style: AppTextStyles.h2.copyWith(color: color)),
-                  Text(sub, style: AppTextStyles.caption),
-                ],
+              Text(label, style: AppTextStyles.label),
+              const SizedBox(width: AppSpacing.md),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    AmountText(value, alignment: Alignment.centerRight, style: AppTextStyles.h2.copyWith(color: color)),
+                    Text(sub, style: AppTextStyles.caption, textAlign: TextAlign.end),
+                  ],
+                ),
               ),
             ],
           ),

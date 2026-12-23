@@ -31,9 +31,9 @@ void main() {
     expect(tx(2000, 'transfers.self').isTransfer, isTrue);
   });
 
-  test('the spend flag excludes debits but not credits', () {
+  test('the count flag excludes both debits and credits', () {
     expect(tx(500, 'food', counted: false).countsAsSpend, isFalse);
-    expect(tx(-500, 'income', counted: false).countsAsIncome, isTrue);
+    expect(tx(-500, 'income', counted: false).countsAsIncome, isFalse);
   });
 
   group('personal totals', () {

@@ -9,6 +9,7 @@ import '../../../core/constants/app_text_styles.dart';
 import '../../../core/constants/app_spacing.dart';
 import '../models/investment_model.dart';
 import '../services/investment_providers.dart';
+import 'package:fiscora/core/utils/money.dart';
 
 /// SIP/MF: monthly compounding, contributions at the start of each month.
 /// RD: the simple-interest approximation banks quote for monthly deposits.
@@ -338,7 +339,7 @@ class _AddInvestmentSheetState extends ConsumerState<AddInvestmentSheet> {
                   color: const Color(0xFFE8F5E9),
                   borderRadius: BorderRadius.circular(AppSpacing.chipRadius),
                   border: Border.all(
-                      color: AppColors.incomeGreen.withOpacity(0.2)),
+                      color: AppColors.incomeGreen.withValues(alpha: 0.2)),
                 ),
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -350,7 +351,7 @@ class _AddInvestmentSheetState extends ConsumerState<AddInvestmentSheet> {
                             style: AppTextStyles.caption
                                 .copyWith(color: AppColors.incomeGreen)),
                         Text(
-                          '₹${NumberFormat('#,##,###').format(monthly * duration)}',
+                          '₹${const MoneyFormat().format(monthly * duration)}',
                           style: AppTextStyles.h3.copyWith(
                               color: AppColors.incomeGreen),
                         ),
@@ -365,7 +366,7 @@ class _AddInvestmentSheetState extends ConsumerState<AddInvestmentSheet> {
                             style: AppTextStyles.caption
                                 .copyWith(color: AppColors.incomeGreen)),
                         Text(
-                          '₹${NumberFormat('#,##,###').format(maturity.round())}',
+                          '₹${const MoneyFormat().format(maturity.round())}',
                           style: AppTextStyles.h3.copyWith(
                               color: AppColors.incomeGreen),
                         ),

@@ -11,6 +11,7 @@ import '../../accounts/services/account_providers.dart';
 import '../../expenses/models/expense_model.dart';
 import '../models/loan_model.dart';
 import '../services/loan_providers.dart';
+import 'package:fiscora/core/utils/money.dart';
 
 /// Category for a repayment recorded as a transaction: an EMI paid out for a
 /// loan you took, money received back for one you gave.
@@ -128,7 +129,7 @@ class _RecordRepaymentSheetState extends ConsumerState<RecordRepaymentSheet> {
   Widget build(BuildContext context) {
     final bottom = MediaQuery.of(context).viewInsets.bottom;
     final loan = widget.loan;
-    final fmt = NumberFormat('#,##,##0.##');
+    final fmt = const MoneyFormat();
     final accounts = ref.watch(accountsStreamProvider).valueOrNull ?? [];
     final selectedId = _accountId ??
         (accounts.isNotEmpty ? accounts.first.id : null);

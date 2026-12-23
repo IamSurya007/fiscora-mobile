@@ -6,6 +6,7 @@ import '../../core/constants/app_colors.dart';
 import '../../core/constants/app_spacing.dart';
 import '../../core/constants/app_text_styles.dart';
 import '../../core/providers/repository_providers.dart';
+import 'package:fiscora/core/utils/money.dart';
 
 /// One expense category of the business P&L.
 class PnlCategory {
@@ -72,7 +73,7 @@ class BusinessPnlScreen extends ConsumerStatefulWidget {
 
 class _BusinessPnlScreenState extends ConsumerState<BusinessPnlScreen> {
   DateTime _month = DateTime(DateTime.now().year, DateTime.now().month);
-  final _fmt = NumberFormat('#,##,###');
+  final _fmt = const MoneyFormat();
 
   String get _key => DateFormat('yyyy-MM').format(_month);
   String _inr(num v) => '${v < 0 ? '-' : ''}₹${_fmt.format(v.abs().round())}';

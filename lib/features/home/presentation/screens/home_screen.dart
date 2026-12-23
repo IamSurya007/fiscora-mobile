@@ -119,6 +119,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                           Text(
                             _firstName(),
                             style: AppTextStyles.h1,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                           ),
                         ],
                       ),
@@ -159,7 +161,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                           shape: BoxShape.circle,
                           boxShadow: [
                             BoxShadow(
-                              color: AppColors.accent.withOpacity(0.3),
+                              color: AppColors.accent.withValues(alpha: 0.3),
                               blurRadius: 8,
                               offset: const Offset(0, 2),
                             ),
@@ -312,7 +314,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                       padding: const EdgeInsets.all(AppSpacing.xl),
                       child: Column(
                         children: [
-                          const Text('💸', style: TextStyle(fontSize: 36)),
+                          const Icon(Icons.receipt_long_rounded, size: 36, color: AppColors.mutedText),
                           const SizedBox(height: AppSpacing.sm),
                           Text('No transactions yet', style: AppTextStyles.h3),
                           const SizedBox(height: 4),
@@ -388,7 +390,7 @@ class _ReviewBanner extends ConsumerWidget {
     return Padding(
       padding: const EdgeInsets.fromLTRB(AppSpacing.screenPadding, AppSpacing.md, AppSpacing.screenPadding, 0),
       child: Material(
-        color: AppColors.accent.withOpacity(0.1),
+        color: AppColors.accent.withValues(alpha: 0.1),
         borderRadius: BorderRadius.circular(14),
         child: InkWell(
           borderRadius: BorderRadius.circular(14),

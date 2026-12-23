@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:intl/intl.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import '../../core/constants/app_colors.dart';
@@ -13,6 +12,7 @@ import '../../core/providers/repository_providers.dart';
 import '../../core/services/privacy_service.dart';
 import '../accounts/services/account_providers.dart';
 import '../expenses/screens/sms_scan_sheet.dart';
+import 'package:fiscora/core/utils/money.dart';
 
 /// First run: what Fiscora reads and why, the SMS permission with that
 /// context, an optional scan of past bank SMS, and a check of the accounts it
@@ -181,7 +181,7 @@ class _AccountsPage extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final accounts = ref.watch(accountsStreamProvider).valueOrNull ?? const [];
-    final fmt = NumberFormat('#,##,###.##');
+    final fmt = const MoneyFormat();
     final state = context.findAncestorStateOfType<_OnboardingScreenState>();
 
     return _Step(

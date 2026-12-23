@@ -53,6 +53,11 @@ PushErrorKind classifyPushError(Object e) {
   return PushErrorKind.server;
 }
 
+/// The user signed out while a cycle was running.
+class _SyncCancelled implements Exception {
+  const _SyncCancelled();
+}
+
 class _PushOutcome {
   final int processed;
   final bool networkError;
@@ -121,8 +126,14 @@ class SyncEngine {
 
   Completer<bool>? _currentSync;
 
+  // A change saved while a cycle was finishing must not wait for the next edit.
+  bool _runAgain = false;
+
   Future<void> _executeSync() async {
-    if (_isSyncing) return;
+    if (_isSyncing) {
+      _runAgain = true;
+      return;
+    }
     await _runExclusive(forcePull: false);
   }
 
@@ -252,13 +263,29 @@ class SyncEngine {
 
   bool _suspended = false;
 
-  /// Stops new sync cycles and waits for a running one to finish. Used on
-  /// sign-out so a debounced sync can't refill the wiped database with the
-  /// previous user's data.
+  /// Bumped by [suspend]. A cycle started under an older session stops before
+  /// its next request or write instead of being waited for.
+  int _session = 0;
+  static const _sessionKey = #syncSession;
+
+  void _checkSession() {
+    final mine = Zone.current[_sessionKey];
+    if (mine != null && mine != _session) throw const _SyncCancelled();
+  }
+
+  /// Stops syncing at once. Used on sign-out so neither a debounced nor a
+  /// running sync can refill the wiped database with the previous user's data,
+  /// even after the next user's [resume]. The returned future completes when
+  /// the request in flight, if any, is done; sign-out does not wait for it.
   Future<void> suspend() async {
     _suspended = true;
+    _session++;
+    _runAgain = false;
     _debounceTimer?.cancel();
-    if (_currentSync != null) await _currentSync!.future;
+    final running = _currentSync;
+    _currentSync = null;
+    _isSyncing = false;
+    if (running != null) await running.future;
   }
 
   void resume() => _suspended = false;
@@ -271,13 +298,25 @@ class SyncEngine {
     _isSyncing = true;
     var ok = true;
     try {
-      ok = await runSyncCycle(forcePull: forcePull);
+      ok = await runZoned(
+        () => runSyncCycle(forcePull: forcePull),
+        zoneValues: {_sessionKey: _session},
+      );
+    } on _SyncCancelled {
+      ok = false;
     } catch (e) {
       debugPrint('SyncEngine: Error in sync cycle: $e');
       ok = false;
     } finally {
-      _isSyncing = false;
-      _currentSync = null;
+      // After a suspend these belong to the next session's cycle.
+      if (identical(_currentSync, completer)) {
+        _isSyncing = false;
+        _currentSync = null;
+        if (_runAgain) {
+          _runAgain = false;
+          triggerSync();
+        }
+      }
       completer.complete(ok);
     }
     return ok;
@@ -303,6 +342,7 @@ class SyncEngine {
       allPullsOk = allPullsOk && pull.ok;
       hasPendingWork = pushedCount > 0 || pull.count > 0;
     }
+    _checkSession();
     // Pulled transactions and opening balances change derived balances.
     final isar = IsarDatabase.instance.isar;
     await isar.writeAsync((isar) => AccountBalances.recomputeAll(isar));
@@ -332,6 +372,39 @@ class SyncEngine {
     );
 
     isar.outboxOperations.put(op);
+  }
+
+  /// Like [enqueue], but replaces the payload of a change to the same record
+  /// that is still waiting, so importing 300 SMS does not queue 300 account
+  /// updates.
+  static void enqueueLatest({
+    required Isar isar,
+    required String entityType,
+    required String clientId,
+    required String operationType,
+    required Map<String, dynamic> payload,
+  }) {
+    final waiting = isar.outboxOperations
+        .where()
+        .clientIdEqualTo(clientId)
+        .findAll()
+        .where((o) =>
+            o.entityType == entityType &&
+            o.outboxStatus == OutboxStatus.queued.name &&
+            o.operationType != 'delete')
+        .lastOrNull;
+    if (waiting != null) {
+      waiting.payloadJson = jsonEncode(payload);
+      isar.outboxOperations.put(waiting);
+      return;
+    }
+    enqueue(
+      isar: isar,
+      entityType: entityType,
+      clientId: clientId,
+      operationType: operationType,
+      payload: payload,
+    );
   }
 
   /// Backoff before retry number [attemptCount]: 2s doubling, capped at 5 min
@@ -417,6 +490,7 @@ class SyncEngine {
   /// is split in half until the refused operation is isolated and rejected,
   /// so one bad record no longer holds back the rest.
   Future<_PushOutcome> _pushChunk(String entityType, List<OutboxOperation> batch) async {
+    _checkSession();
     final isar = IsarDatabase.instance.isar;
 
     // Set status to inFlight
@@ -443,7 +517,9 @@ class SyncEngine {
     final List<Map<String, dynamic>> results;
     try {
       results = await _apiClient.pushBatch(entityType, pushPayloads);
+      _checkSession();
     } catch (e) {
+      _checkSession();
       final kind = classifyPushError(e);
       debugPrint('SyncEngine: Batch push failed for $entityType ($kind): $e');
       if (kind == PushErrorKind.rejected) {
@@ -701,7 +777,9 @@ class SyncEngine {
     int total = 0;
     try {
       for (var page = 0; page < _maxPagesPerPull; page++) {
+        _checkSession();
         final pullResult = await _apiClient.pull(entityType, state.lastPulledCursor, limit: _pageSize);
+        _checkSession();
         // Malformed entries are skipped below rather than failing the page.
         final rawRecords = pullResult['records'] as List? ?? const [];
         final rawTombstones = pullResult['tombstones'] as List? ?? const [];
@@ -750,6 +828,7 @@ class SyncEngine {
       }
       return (count: total, ok: true, offline: false);
     } catch (e) {
+      _checkSession();
       debugPrint('SyncEngine: Pull failed for $entityType: $e');
       return (count: total, ok: false, offline: classifyPushError(e) == PushErrorKind.network);
     }
@@ -1284,7 +1363,7 @@ class SyncEngine {
       if (res.action == ConflictResolution.useRemote) {
         final converted = _convertRestJsonToFirestoreJson(remotePayload, ['createdAt']);
         final updatedCol = AccountCollection.fromDomain(
-          Account.fromJson(converted, clientId),
+          Account.fromJson(converted, clientId).copyWith(balanceAsOf: local.balanceAsOf),
           serverId: serverId,
           serverUpdatedAt: remoteUpdatedAt,
           syncStatus: SyncStatus.synced,

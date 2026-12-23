@@ -17,8 +17,9 @@ extension LedgerRules on Expense {
   /// Debits that count towards spending and budgets.
   bool get countsAsSpend => amount > 0 && isCountedAsSpend && !isTransfer;
 
-  /// Credits count as income whatever the spend flag says (that flag only affects debits).
-  bool get countsAsIncome => amount < 0 && !isTransfer;
+  /// Credits that count towards income. The "count in totals" switch applies to
+  /// both directions: a friend paying you back is not income.
+  bool get countsAsIncome => amount < 0 && isCountedAsSpend && !isTransfer;
 
   /// Business-scope entries are kept out of personal totals and budgets.
   bool get isPersonal => scope != 'business';

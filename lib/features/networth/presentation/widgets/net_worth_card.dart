@@ -8,9 +8,10 @@ import '../../../../core/constants/app_text_styles.dart';
 import '../../services/networth_providers.dart';
 import '../screens/net_worth_screen.dart';
 import 'net_worth_sparkline.dart';
+import 'package:fiscora/core/utils/money.dart';
 
 String formatRupees(double v) {
-  final s = '₹${NumberFormat('#,##,###').format(v.abs())}';
+  final s = '₹${const MoneyFormat().format(v.abs())}';
   return v < 0 ? '-$s' : s;
 }
 

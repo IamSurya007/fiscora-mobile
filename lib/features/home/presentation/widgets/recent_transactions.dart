@@ -55,7 +55,7 @@ class _Empty extends StatelessWidget {
       ),
       child: Column(
         children: [
-          const Text('💸', style: TextStyle(fontSize: 32)),
+          const Icon(Icons.receipt_long_rounded, size: 32, color: AppColors.mutedText),
           const SizedBox(height: AppSpacing.sm),
           Text('No transactions yet', style: AppTextStyles.h3),
           const SizedBox(height: 4),

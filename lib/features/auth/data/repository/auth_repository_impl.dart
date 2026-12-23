@@ -22,6 +22,7 @@ class AuthRepositoryImpl implements AuthRepository {
 
   @override
   Future<UserCredential> signInWithGoogle() async {
+    await _googleSignOut;
     final GoogleSignInAccount? googleUser = await _googleSignIn.signIn();
     if (googleUser == null) throw Exception('Sign in aborted by user');
 
@@ -58,11 +59,17 @@ class AuthRepositoryImpl implements AuthRepository {
     return await _firebaseAuth.signInWithCredential(oauthCredentials);
   }
 
+  /// Google's sign-out can take seconds without network. It only decides
+  /// whether the account picker shows next time, so it runs after the Firebase
+  /// sign-out and the next Google sign-in waits for it.
+  static Future<void>? _googleSignOut;
+
   @override
   Future<void> signOut() async {
-    try {
-      await _googleSignIn.signOut();
-    } catch (_) {}
     await _firebaseAuth.signOut();
+    _googleSignOut = _googleSignIn
+        .signOut()
+        .timeout(const Duration(seconds: 5))
+        .then((_) {}, onError: (_) {});
   }
 }

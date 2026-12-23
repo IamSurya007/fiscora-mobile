@@ -66,14 +66,16 @@ void _resetUserScopedProviders(WidgetRef ref) {
   ref.invalidate(chatHistoryProvider);
 }
 
-/// Signs out and wipes everything this device holds for the user. Sync is
-/// suspended first so a pending debounced sync can't repopulate the database.
+/// Signs out and wipes everything this device holds for the user.
 ///
-/// Every cleanup step is best-effort and time-boxed: a hung sync, a push
-/// token call without network or a database error must never stop the
-/// Firebase sign-out itself, which is what moves the app to the login screen.
+/// Only local work happens before the Firebase sign-out, which is what moves
+/// the app to the login screen: nothing here waits for the network. A sync in
+/// flight is cancelled rather than awaited (see [SyncEngine.suspend]), and the
+/// push token and Google session are dropped in the background afterwards.
 Future<void> signOutAndClearLocalData(WidgetRef ref) async {
   resetAuthSetup();
+  // Read before the await: signing out disposes the calling screen.
+  final navigator = ref.context.mounted ? Navigator.maybeOf(ref.context, rootNavigator: true) : null;
   Future<void> step(String name, Future<void> Function() run, {Duration timeout = const Duration(seconds: 5)}) async {
     try {
       await run().timeout(timeout);
@@ -82,15 +84,21 @@ Future<void> signOutAndClearLocalData(WidgetRef ref) async {
     }
   }
 
-  await step('suspend sync', () => SyncEngine.instance.suspend());
-  await step('unregister push', () => PushService.instance.unregister());
-  await step('clear local data', IsarDatabase.clearAll, timeout: const Duration(seconds: 10));
+  try {
+    unawaited(SyncEngine.instance.suspend());
+  } catch (e) {
+    debugPrint('Sign-out could not suspend sync: $e');
+  }
+  await step('clear local data', IsarDatabase.clearAll, timeout: const Duration(seconds: 3));
   try {
     _resetUserScopedProviders(ref);
   } catch (e) {
     debugPrint('Sign-out provider reset failed: $e');
   }
+  // Screens pushed on top would otherwise stay above the login screen.
+  if (navigator != null && navigator.mounted) navigator.popUntil((r) => r.isFirst);
   await AuthRepositoryImpl().signOut();
+  unawaited(PushService.instance.unregister());
 }
 
 /// The local database is not partitioned by user. If it holds another

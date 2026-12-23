@@ -62,6 +62,10 @@ class Account {
   /// Balance before any recorded transaction; the current balance is derived
   /// from it. Null for accounts that predate derived balances.
   final double? openingBalance;
+
+  /// When the balance was last confirmed (typed by the user or reported by the
+  /// bank), or null if it never was. Not synced.
+  final DateTime? balanceAsOf;
   final double creditLimit;    // For credit cards only
   /// Credit cards: statement and payment-due day of month (1-31), if known.
   final int? statementDay;
@@ -81,6 +85,7 @@ class Account {
     this.institution = '',
     required this.currentBalance,
     this.openingBalance,
+    this.balanceAsOf,
     this.creditLimit = 0.0,
     this.statementDay,
     this.dueDay,
@@ -92,6 +97,13 @@ class Account {
   });
 
   bool get isCreditCard => type == AccountType.credit_card;
+
+  /// Created from an SMS that gave no balance: 0 means "not known", not empty.
+  bool get isBalanceUnknown =>
+      balanceAsOf == null &&
+      currentBalance == 0 &&
+      !isCreditCard &&
+      (id.startsWith('sms_acc_') || id == 'default_bank');
 
   /// Available credit for credit cards
   double get availableCredit => (creditLimit - currentBalance).clamp(0.0, double.infinity);
@@ -152,6 +164,7 @@ class Account {
     String? institution,
     double? currentBalance,
     double? openingBalance,
+    DateTime? balanceAsOf,
     double? creditLimit,
     int? statementDay,
     int? dueDay,
@@ -168,6 +181,7 @@ class Account {
       institution: institution ?? this.institution,
       currentBalance: currentBalance ?? this.currentBalance,
       openingBalance: openingBalance ?? this.openingBalance,
+      balanceAsOf: balanceAsOf ?? this.balanceAsOf,
       creditLimit: creditLimit ?? this.creditLimit,
       statementDay: statementDay ?? this.statementDay,
       dueDay: dueDay ?? this.dueDay,

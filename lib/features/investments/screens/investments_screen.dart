@@ -8,6 +8,8 @@ import '../../../core/widgets/confirm_delete_dialog.dart';
 import '../models/investment_model.dart';
 import '../services/investment_providers.dart';
 import 'add_investment_sheet.dart';
+import 'package:fiscora/core/utils/money.dart';
+import 'package:fiscora/core/widgets/amount_text.dart';
 
 class InvestmentsScreen extends ConsumerWidget {
   const InvestmentsScreen({super.key});
@@ -28,7 +30,7 @@ class InvestmentsScreen extends ConsumerWidget {
                 investments.fold(0.0, (s, i) => s + i.principal);
             final totalMaturity =
                 investments.fold(0.0, (s, i) => s + i.maturityAmount);
-            final fmt = NumberFormat('#,##,###');
+            final fmt = const MoneyFormat();
   
             return CustomScrollView(
               slivers: [
@@ -101,10 +103,10 @@ class InvestmentsScreen extends ConsumerWidget {
                             Text(
                               'Total Invested',
                               style: AppTextStyles.caption.copyWith(
-                                  color: Colors.white.withOpacity(0.7)),
+                                  color: Colors.white.withValues(alpha: 0.7)),
                             ),
                             const SizedBox(height: 4),
-                            Text(
+                            AmountText(
                               '₹${fmt.format(totalPrincipal)}',
                               style: AppTextStyles.h2
                                   .copyWith(color: Colors.white),
@@ -115,7 +117,7 @@ class InvestmentsScreen extends ConsumerWidget {
                       Container(
                           width: 0.5,
                           height: 40,
-                          color: Colors.white.withOpacity(0.3),
+                          color: Colors.white.withValues(alpha: 0.3),
                           margin: const EdgeInsets.symmetric(horizontal: 16)),
                       Expanded(
                         child: Column(
@@ -124,10 +126,10 @@ class InvestmentsScreen extends ConsumerWidget {
                             Text(
                               'At Maturity',
                               style: AppTextStyles.caption.copyWith(
-                                  color: Colors.white.withOpacity(0.7)),
+                                  color: Colors.white.withValues(alpha: 0.7)),
                             ),
                             const SizedBox(height: 4),
-                            Text(
+                            AmountText(
                               '₹${fmt.format(totalMaturity)}',
                               style: AppTextStyles.h2
                                   .copyWith(color: Colors.white),
@@ -162,8 +164,7 @@ class InvestmentsScreen extends ConsumerWidget {
                     child: Center(
                       child: Column(
                         children: [
-                          const Text('📈',
-                              style: TextStyle(fontSize: 36)),
+                          const Icon(Icons.trending_up_rounded, size: 36, color: AppColors.mutedText),
                           const SizedBox(height: AppSpacing.sm),
                           Text('No investments yet',
                               style: AppTextStyles.h3),
@@ -249,7 +250,7 @@ class _InvestmentCardState extends ConsumerState<InvestmentCard> {
   @override
   Widget build(BuildContext context) {
     final investment = widget.investment;
-    final fmt = NumberFormat('#,##,###');
+    final fmt = const MoneyFormat();
     final daysLeft = investment.daysToMaturity;
     final progress = investment.progressFraction;
     final gains = investment.maturityAmount - investment.principal;
@@ -258,12 +259,12 @@ class _InvestmentCardState extends ConsumerState<InvestmentCard> {
 
     String daysLabel;
     if (daysLeft == 0) {
-      daysLabel = 'Matured today! 🎉';
+      daysLabel = 'Matured';
     } else if (daysLeft <= 30) {
-      daysLabel = '$daysLeft days left';
+      daysLabel = '$daysLeft d left';
     } else {
       final months = (daysLeft / 30).floor();
-      daysLabel = '$months months left';
+      daysLabel = months >= 24 ? '${(months / 12).floor()} yrs left' : '$months mo left';
     }
 
     return Container(
@@ -293,7 +294,7 @@ class _InvestmentCardState extends ConsumerState<InvestmentCard> {
                     width: 38,
                     height: 38,
                     decoration: BoxDecoration(
-                      color: AppColors.incomeGreen.withOpacity(0.12),
+                      color: AppColors.incomeGreen.withValues(alpha: 0.12),
                       borderRadius: BorderRadius.circular(10),
                     ),
                     child: Center(
@@ -323,15 +324,20 @@ class _InvestmentCardState extends ConsumerState<InvestmentCard> {
                         const SizedBox(height: 2),
                         Row(
                           children: [
-                            Text(
-                              investment.institution.isNotEmpty
-                                  ? investment.institution
-                                  : 'Investment',
-                              style: AppTextStyles.caption.copyWith(fontSize: 11),
+                            Flexible(
+                              child: Text(
+                                investment.institution.isNotEmpty
+                                    ? investment.institution
+                                    : 'Investment',
+                                style: AppTextStyles.caption.copyWith(fontSize: 11),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
                             ),
                             Text(' · ', style: AppTextStyles.caption),
                             Text(
                               daysLabel,
+                              maxLines: 1,
                               style: AppTextStyles.caption.copyWith(
                                 color: AppColors.incomeGreen,
                                 fontWeight: FontWeight.w600,
@@ -344,6 +350,7 @@ class _InvestmentCardState extends ConsumerState<InvestmentCard> {
                     ),
                   ),
                   // Maturity Target + Type Pill + Chevron
+                  const SizedBox(width: 8),
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -480,7 +487,7 @@ class _InvestmentCardState extends ConsumerState<InvestmentCard> {
                               padding: const EdgeInsets.symmetric(
                                   horizontal: 10, vertical: 5),
                               decoration: BoxDecoration(
-                                color: AppColors.expenseRed.withOpacity(0.1),
+                                color: AppColors.expenseRed.withValues(alpha: 0.1),
                                 borderRadius: BorderRadius.circular(6),
                               ),
                               child: Row(

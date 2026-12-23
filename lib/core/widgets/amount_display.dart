@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
 import '../constants/app_colors.dart';
 import '../constants/app_text_styles.dart';
+import 'package:fiscora/core/utils/money.dart';
 
 /// Large bold amount display with ₹ prefix.
 /// isDebit=true → red, isDebit=false → green.
@@ -21,7 +21,7 @@ class AmountDisplay extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final formatted = NumberFormat('#,##,###.##').format(amount.abs());
+    final formatted = const MoneyFormat().format(amount.abs());
     final sign = showSign ? (isDebit ? '-' : '+') : '';
     return Text(
       '$sign₹$formatted',

@@ -2,12 +2,12 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:intl/intl.dart';
 
 import '../../core/constants/app_colors.dart';
 import '../../core/constants/app_spacing.dart';
 import '../../core/constants/app_text_styles.dart';
 import '../../core/providers/repository_providers.dart';
+import 'package:fiscora/core/utils/money.dart';
 
 /// A customer in the business credit ledger (udhaar). [balance] is
 /// sum(gave) - sum(got): positive means they owe you.
@@ -121,7 +121,7 @@ class CustomersScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final parties = ref.watch(partiesProvider);
-    final fmt = NumberFormat('#,##,##0.##', 'en_IN');
+    final fmt = const MoneyFormat();
 
     return Scaffold(
       backgroundColor: AppColors.pageBackground,

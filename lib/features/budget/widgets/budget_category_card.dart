@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
 import '../../../core/constants/app_colors.dart';
 import '../../../core/constants/app_text_styles.dart';
 import '../../../core/constants/app_spacing.dart';
+import 'package:fiscora/core/utils/money.dart';
 
 /// A category budget progress card.
 class BudgetCategoryCard extends StatelessWidget {
@@ -26,7 +26,7 @@ class BudgetCategoryCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final fraction = limit > 0 ? (spent / limit).clamp(0.0, 1.0) : 0.0;
-    final pct = (fraction * 100).toStringAsFixed(0);
+    final pct = limit > 0 ? (spent / limit * 100).toStringAsFixed(0) : '';
     final isWarning = fraction >= 0.8 && fraction < 1.0;
     final isOver = fraction >= 1.0;
     final barColor = isOver
@@ -34,7 +34,7 @@ class BudgetCategoryCard extends StatelessWidget {
         : isWarning
             ? const Color(0xFFE07B00)
             : AppColors.accent;
-    final fmt = NumberFormat('#,##,###');
+    final fmt = const MoneyFormat();
 
     return Container(
       margin: const EdgeInsets.symmetric(
@@ -60,7 +60,7 @@ class BudgetCategoryCard extends StatelessWidget {
                   children: [
                     Text(category, style: AppTextStyles.h3),
                     Text(
-                      '₹${fmt.format(spent)} of ₹${fmt.format(limit)}',
+                      limit > 0 ? '₹${fmt.format(spent)} of ₹${fmt.format(limit)}' : '₹${fmt.format(spent)} spent · no limit set',
                       style: AppTextStyles.caption,
                     ),
                   ],
@@ -78,7 +78,7 @@ class BudgetCategoryCard extends StatelessWidget {
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: Text(
-                  '$pct%',
+                  limit > 0 ? '$pct%' : 'Set',
                   style: AppTextStyles.labelBold.copyWith(color: barColor),
                 ),
               ),

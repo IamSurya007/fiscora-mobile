@@ -18,6 +18,7 @@ import '../models/expense_model.dart';
 import '../models/ledger_rules.dart';
 import '../services/expense_providers.dart';
 import '../../accounts/models/account_model.dart';
+import 'package:fiscora/core/utils/money.dart';
 
 class AddExpenseSheet extends ConsumerStatefulWidget {
   final Expense? expense;
@@ -346,7 +347,7 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              '₹${NumberFormat('#,##,###').format(amount)} ${_isCredit ? "received" : "spent"} added to $label',
+              '₹${const MoneyFormat().format(amount)} ${_isCredit ? "received" : "spent"} added to $label',
             ),
             backgroundColor: AppColors.primaryNavy,
             behavior: SnackBarBehavior.floating,
@@ -396,12 +397,16 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
         color: AppColors.cardSurface,
         borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
       ),
-      padding: EdgeInsets.fromLTRB(
-        AppSpacing.screenPadding,
-        AppSpacing.md,
-        AppSpacing.screenPadding,
-        bottom + AppSpacing.lg,
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.sizeOf(context).height - MediaQuery.viewPaddingOf(context).top - AppSpacing.md,
       ),
+      padding: EdgeInsets.only(top: AppSpacing.md, bottom: bottom + AppSpacing.md),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          // The form scrolls; Save stays visible above the keyboard.
+          Flexible(child: SingleChildScrollView(
+      padding: const EdgeInsets.symmetric(horizontal: AppSpacing.screenPadding),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -701,9 +706,14 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
                         const Icon(Icons.calendar_today_rounded,
                             size: 16, color: AppColors.mutedText),
                         const SizedBox(width: 8),
-                        Text(
-                          DateFormat('d MMM').format(_selectedDate),
-                          style: AppTextStyles.bodyMedium,
+                        Flexible(
+                          child: Text(
+                            DateFormat(_selectedDate.year == DateTime.now().year ? 'd MMM' : 'd MMM yyyy')
+                                .format(_selectedDate),
+                            style: AppTextStyles.bodyMedium,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                       ],
                     ),
@@ -752,7 +762,6 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
 
           const SizedBox(height: AppSpacing.md),
 
-          if (!_isTransfer)
           // ── Spread a big cost over several months' budgets ─────
           if (!_isTransfer && !_isCredit) ...[
             Text('Count in budgets over', style: AppTextStyles.label),
@@ -781,15 +790,15 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
               color: _isCountedAsSpend
                   ? AppColors.inputFill
                   : (_isCredit
-                      ? AppColors.incomeGreen.withOpacity(0.06)
-                      : AppColors.expenseRed.withOpacity(0.06)),
+                      ? AppColors.incomeGreen.withValues(alpha: 0.06)
+                      : AppColors.expenseRed.withValues(alpha: 0.06)),
               borderRadius: BorderRadius.circular(AppSpacing.cardRadius),
               border: Border.all(
                 color: _isCountedAsSpend
                     ? AppColors.borderLight
                     : (_isCredit
-                        ? AppColors.incomeGreen.withOpacity(0.25)
-                        : AppColors.expenseRed.withOpacity(0.25)),
+                        ? AppColors.incomeGreen.withValues(alpha: 0.25)
+                        : AppColors.expenseRed.withValues(alpha: 0.25)),
               ),
             ),
             child: Row(
@@ -824,7 +833,7 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
                 Switch(
                   value: _isCountedAsSpend,
                   onChanged: (val) => setState(() => _isCountedAsSpend = val),
-                  activeColor: _isCredit ? AppColors.incomeGreen : AppColors.primaryNavy,
+                  activeTrackColor: _isCredit ? AppColors.incomeGreen : AppColors.primaryNavy,
                   inactiveThumbColor: AppColors.mutedText,
                   inactiveTrackColor: AppColors.borderLight,
                 ),
@@ -832,12 +841,16 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
             ),
           ),
 
-          const SizedBox(height: AppSpacing.lg),
+        ],
+      ),
+          )),
+          const SizedBox(height: AppSpacing.sm),
 
           // Save button
-          SizedBox(
+          Container(
             width: double.infinity,
             height: 54,
+            margin: const EdgeInsets.symmetric(horizontal: AppSpacing.screenPadding),
             child: ElevatedButton(
               onPressed: _isSaving ? null : _save,
               style: ElevatedButton.styleFrom(
