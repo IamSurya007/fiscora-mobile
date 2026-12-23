@@ -33,38 +33,38 @@ class QuickActions extends StatelessWidget {
         children: [
           if (onAiChat != null)
             _ActionChip(
-              icon: '✨',
+              icon: Icons.auto_awesome_rounded,
               label: 'AI Assistant',
               onTap: onAiChat!,
               isHighlight: true,
             ),
           _ActionChip(
-            icon: '➕',
+            icon: Icons.add_rounded,
             label: 'Add Expense',
             onTap: onAddExpense,
           ),
           _ActionChip(
-            icon: '💵',
+            icon: Icons.payments_rounded,
             label: 'Cash Spend',
             onTap: onAddCashSpend,
           ),
           _ActionChip(
-            icon: '💬',
+            icon: Icons.sms_rounded,
             label: 'Scan SMS',
             onTap: onScanSms,
           ),
           _ActionChip(
-            icon: '🤝',
+            icon: Icons.handshake_rounded,
             label: 'Add Loan',
             onTap: onAddLoan,
           ),
           _ActionChip(
-            icon: '📈',
+            icon: Icons.trending_up_rounded,
             label: 'Add Investment',
             onTap: onAddInvestment,
           ),
           _ActionChip(
-            icon: '📤',
+            icon: Icons.ios_share_rounded,
             label: 'Export',
             onTap: onExport,
           ),
@@ -76,7 +76,7 @@ class QuickActions extends StatelessWidget {
 }
 
 class _ActionChip extends StatelessWidget {
-  final String icon;
+  final IconData icon;
   final String label;
   final VoidCallback onTap;
   final bool isHighlight;
@@ -110,14 +110,14 @@ class _ActionChip extends StatelessWidget {
           borderRadius: BorderRadius.circular(AppSpacing.chipRadius + 2),
           border: Border.all(
             color: isHighlight
-                ? AppColors.accent.withOpacity(0.5)
+                ? AppColors.accent.withValues(alpha: 0.5)
                 : AppColors.borderLight,
           ),
           boxShadow: [
             BoxShadow(
               color: isHighlight
-                  ? AppColors.accent.withOpacity(0.2)
-                  : AppColors.primaryNavy.withOpacity(0.04),
+                  ? AppColors.accent.withValues(alpha: 0.2)
+                  : AppColors.primaryNavy.withValues(alpha: 0.04),
               blurRadius: 8,
               offset: const Offset(0, 2),
             ),
@@ -126,7 +126,7 @@ class _ActionChip extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(icon, style: const TextStyle(fontSize: 14)),
+            Icon(icon, size: 16, color: isHighlight ? Colors.white : AppColors.accent),
             const SizedBox(width: 6),
             Text(
               label,

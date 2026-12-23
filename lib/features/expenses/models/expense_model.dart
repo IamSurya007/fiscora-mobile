@@ -30,9 +30,8 @@ class Expense {
   /// Subcategory id, e.g. `food.delivery`, or '' when only a parent is set.
   final String subcategoryId;
 
-  /// Only applicable to debit (amount > 0) transactions.
-  /// When false, this transaction is excluded from spend totals & budget tracking.
-  /// Income (amount < 0) is always counted — this flag has no effect on credits.
+  /// When false, this transaction is left out of the month's totals: spend and
+  /// budgets for a debit, income for a credit.
   final bool isCountedAsSpend;
 
   /// Auto-captured (SMS) and not yet confirmed by the user; shown in the

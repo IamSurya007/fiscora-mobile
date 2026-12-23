@@ -268,7 +268,7 @@ class _AddLoanSheetState extends ConsumerState<AddLoanSheet> {
                 Expanded(
                   child: _TypeToggle(
                     label: 'They owe me',
-                    emoji: '💰',
+                    icon: Icons.call_received_rounded,
                     isSelected: _type == 'given',
                     color: AppColors.incomeGreen,
                     onTap: () => setState(() => _type = 'given'),
@@ -278,7 +278,7 @@ class _AddLoanSheetState extends ConsumerState<AddLoanSheet> {
                 Expanded(
                   child: _TypeToggle(
                     label: 'I owe them',
-                    emoji: '📤',
+                    icon: Icons.call_made_rounded,
                     isSelected: _type == 'taken',
                     color: AppColors.expenseRed,
                     onTap: () => setState(() => _type = 'taken'),
@@ -336,13 +336,14 @@ class _AddLoanSheetState extends ConsumerState<AddLoanSheet> {
                         const Icon(Icons.calendar_today_rounded,
                             size: 16, color: AppColors.primaryNavy),
                         const SizedBox(width: 8),
-                        Text(
-                          'Started: ${DateFormat('d MMM yyyy').format(_startDate)}',
-                          style: AppTextStyles.bodyMedium.copyWith(
-                            color: AppColors.primaryNavy,
+                        Expanded(
+                          child: Text(
+                            'Started: ${DateFormat('d MMM yyyy').format(_startDate)}',
+                            style: AppTextStyles.bodyMedium.copyWith(
+                              color: AppColors.primaryNavy,
+                            ),
                           ),
                         ),
-                        const Spacer(),
                         const Icon(Icons.arrow_drop_down_rounded, color: AppColors.primaryNavy),
                       ],
                     ),
@@ -368,14 +369,16 @@ class _AddLoanSheetState extends ConsumerState<AddLoanSheet> {
                     const Icon(Icons.calendar_today_rounded,
                         size: 16, color: AppColors.mutedText),
                     const SizedBox(width: 8),
-                    Text(
-                      _repaymentDate == null
-                          ? 'Set repayment date (optional)'
-                          : 'Due: ${DateFormat('d MMM yyyy').format(_repaymentDate!)}',
-                      style: AppTextStyles.bodyMedium.copyWith(
-                        color: _repaymentDate == null
-                            ? AppColors.mutedText
-                            : AppColors.primaryNavy,
+                    Expanded(
+                      child: Text(
+                        _repaymentDate == null
+                            ? 'Set repayment date (optional)'
+                            : 'Due: ${DateFormat('d MMM yyyy').format(_repaymentDate!)}',
+                        style: AppTextStyles.bodyMedium.copyWith(
+                          color: _repaymentDate == null
+                              ? AppColors.mutedText
+                              : AppColors.primaryNavy,
+                        ),
                       ),
                     ),
                   ],
@@ -460,12 +463,13 @@ class _AddLoanSheetState extends ConsumerState<AddLoanSheet> {
                       const Icon(Icons.calendar_month_rounded,
                           size: 16, color: AppColors.primaryNavy),
                       const SizedBox(width: 8),
-                      Text(
-                        'First EMI: ${DateFormat('d MMM yyyy').format(_emiStartDate)}',
-                        style: AppTextStyles.bodyMedium
-                            .copyWith(color: AppColors.primaryNavy),
+                      Expanded(
+                        child: Text(
+                          'First EMI: ${DateFormat('d MMM yyyy').format(_emiStartDate)}',
+                          style: AppTextStyles.bodyMedium
+                              .copyWith(color: AppColors.primaryNavy),
+                        ),
                       ),
-                      const Spacer(),
                       const Icon(Icons.arrow_drop_down_rounded,
                           color: AppColors.primaryNavy),
                     ],
@@ -507,14 +511,14 @@ class _AddLoanSheetState extends ConsumerState<AddLoanSheet> {
 
 class _TypeToggle extends StatelessWidget {
   final String label;
-  final String emoji;
+  final IconData icon;
   final bool isSelected;
   final Color color;
   final VoidCallback onTap;
 
   const _TypeToggle({
     required this.label,
-    required this.emoji,
+    required this.icon,
     required this.isSelected,
     required this.color,
     required this.onTap,
@@ -528,14 +532,14 @@ class _TypeToggle extends StatelessWidget {
         duration: const Duration(milliseconds: 150),
         padding: const EdgeInsets.symmetric(vertical: 14),
         decoration: BoxDecoration(
-          color: isSelected ? color.withOpacity(0.1) : AppColors.inputFill,
+          color: isSelected ? color.withValues(alpha: 0.1) : AppColors.inputFill,
           borderRadius: BorderRadius.circular(AppSpacing.chipRadius),
           border: Border.all(
               color: isSelected ? color : AppColors.borderLight),
         ),
         child: Column(
           children: [
-            Text(emoji, style: const TextStyle(fontSize: 20)),
+            Icon(icon, size: 20, color: AppColors.primaryNavy),
             const SizedBox(height: 4),
             Text(
               label,

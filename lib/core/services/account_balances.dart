@@ -70,8 +70,11 @@ class AccountBalances {
   }
 
   /// Opening balance that makes [account] show [targetBalance] now
-  /// ("Adjust balance" / editing the balance field). Call inside an Isar write.
-  static double openingForTarget(Isar isar, AccountCollection account, double targetBalance) {
-    return _round2(targetBalance - _effects(account, _liveTransactions(isar)));
+  /// ("Adjust balance" / editing the balance field), or showed it at [upTo].
+  /// Call inside an Isar write.
+  static double openingForTarget(Isar isar, AccountCollection account, double targetBalance, {DateTime? upTo}) {
+    var txs = _liveTransactions(isar);
+    if (upTo != null) txs = txs.where((t) => !t.date.isAfter(upTo)).toList();
+    return _round2(targetBalance - _effects(account, txs));
   }
 }

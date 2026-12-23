@@ -24,6 +24,9 @@ class PushService {
   /// Asks for permission (Android 13+ shows a prompt) and sends the token to
   /// the API. Safe to call on every sign-in; failures are logged, not thrown.
   Future<void> register(SyncApiClient api) async {
+    // Signing straight back in must not have its new token deleted by the
+    // previous sign-out.
+    await _unregistering;
     try {
       final messaging = FirebaseMessaging.instance;
       final settings = await messaging.requestPermission();
@@ -54,13 +57,17 @@ class PushService {
   }
 
   /// On sign-out: stop this device receiving the previous user's alerts.
-  Future<void> unregister() async {
+  Future<void> unregister() => _unregistering = _unregister();
+
+  Future<void>? _unregistering;
+
+  Future<void> _unregister() async {
     await _refreshSub?.cancel();
     await _messageSub?.cancel();
     _refreshSub = null;
     _messageSub = null;
     try {
-      await FirebaseMessaging.instance.deleteToken();
+      await FirebaseMessaging.instance.deleteToken().timeout(const Duration(seconds: 10));
     } catch (e) {
       debugPrint('Could not delete push token: $e');
     }

@@ -6,6 +6,7 @@ import '../../core/constants/app_colors.dart';
 import '../../core/constants/app_spacing.dart';
 import '../../core/constants/app_text_styles.dart';
 import '../../core/providers/repository_providers.dart';
+import 'package:fiscora/core/utils/money.dart';
 
 /// "2026-27" for the IST financial year (1 Apr – 31 Mar) containing [now].
 String fyOf(DateTime now) {
@@ -24,7 +25,7 @@ final taxSummaryProvider = FutureProvider.autoDispose.family<Map<String, dynamic
 class TaxScreen extends ConsumerWidget {
   const TaxScreen({super.key});
 
-  static final _fmt = NumberFormat('#,##,###');
+  static final _fmt = const MoneyFormat();
   static String _inr(num v) => '₹${_fmt.format(v.round())}';
 
   Color _levelColor(String? level) => switch (level) {

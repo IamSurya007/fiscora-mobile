@@ -143,11 +143,13 @@ final monthlyLeftProvider = Provider<double>((ref) {
   return income - spends;
 });
 
-/// Computed: total transaction count for the current month.
+/// Computed: this month's transactions behind the income and spend totals (no
+/// transfers, business or "don't count" entries).
 final monthlyTransactionCountProvider = Provider<int>((ref) {
   final expenses = ref.watch(expensesStreamProvider).valueOrNull ?? [];
   final now = DateTime.now();
   return expenses
       .where((e) => e.date.year == now.year && e.date.month == now.month)
+      .where((e) => e.countsAsPersonalSpend || e.countsAsPersonalIncome)
       .length;
 });

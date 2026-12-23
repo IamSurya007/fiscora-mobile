@@ -23,6 +23,7 @@ class SmsScanSheet extends ConsumerStatefulWidget {
 class _SmsScanSheetState extends ConsumerState<SmsScanSheet> {
   final _smsService = SmsParserService();
   List<ParsedSms> _detectedTransactions = [];
+  List<ParsedSms> _allParsed = [];
   Set<int> _selectedIndices = {};
   _ScanPhase _phase = _ScanPhase.syncing;
   bool _permissionDenied = false;
@@ -77,8 +78,10 @@ class _SmsScanSheetState extends ConsumerState<SmsScanSheet> {
     });
 
     try {
-      final parsedList = await _smsService.scanInbox(limit: 500);
+      final parsedList = await _smsService.scanInbox();
       final uniqueParsedList = await _importer.filterNew(parsedList);
+      _allParsed = parsedList;
+      if (uniqueParsedList.isEmpty) await _importer.reconcileBalances(parsedList);
       if (!mounted) return;
       setState(() {
         _detectedTransactions = uniqueParsedList;
@@ -98,7 +101,10 @@ class _SmsScanSheetState extends ConsumerState<SmsScanSheet> {
   void _importSelected() {
     if (_selectedIndices.isEmpty) return;
 
-    final selectedTxns = _selectedIndices.map((i) => _detectedTransactions[i]).toList();
+    // Oldest first, so balances end on the newest message.
+    final selectedTxns = _selectedIndices.map((i) => _detectedTransactions[i]).toList()
+      ..sort((a, b) => a.date.compareTo(b.date));
+    final allParsed = _allParsed;
     final messenger = ScaffoldMessenger.of(context);
     final importer = _importer;
 
@@ -107,12 +113,31 @@ class _SmsScanSheetState extends ConsumerState<SmsScanSheet> {
 
     Future.microtask(() async {
       var imported = 0;
+      var failed = 0;
       for (final txn in selectedTxns) {
-        // Only parsed fields leave the phone; the SMS text itself is not stored.
-        final saved = await importer.import(txn, note: 'Imported from SMS');
-        if (saved != null) imported++;
+        try {
+          // Only parsed fields leave the phone; the SMS text itself is not stored.
+          final saved = await importer.import(txn, note: 'Imported from SMS');
+          if (saved != null) imported++;
+        } catch (e) {
+          debugPrint('SMS import failed for one message: $e');
+          failed++;
+        }
+      }
+      try {
+        await importer.reconcileBalances(allParsed);
+      } catch (e) {
+        debugPrint('Balance update after the scan failed: $e');
       }
 
+      if (failed > 0) {
+        messenger.showSnackBar(SnackBar(
+          content: Text('Imported $imported, could not save $failed. Scan again to retry.'),
+          backgroundColor: AppColors.expenseRed,
+          behavior: SnackBarBehavior.floating,
+        ));
+        return;
+      }
       final skipped = selectedTxns.length - imported;
       messenger.showSnackBar(
         SnackBar(
@@ -283,7 +308,7 @@ class _SmsScanSheetState extends ConsumerState<SmsScanSheet> {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            const Text('🚫', style: TextStyle(fontSize: 48)),
+            const Icon(Icons.sms_failed_rounded, size: 48, color: AppColors.mutedText),
             const SizedBox(height: AppSpacing.md),
             Text('SMS Permission Required', style: AppTextStyles.h2),
             const SizedBox(height: AppSpacing.sm),
@@ -313,7 +338,7 @@ class _SmsScanSheetState extends ConsumerState<SmsScanSheet> {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            const Text('🔍', style: TextStyle(fontSize: 48)),
+            const Icon(Icons.search_off_rounded, size: 48, color: AppColors.mutedText),
             const SizedBox(height: AppSpacing.md),
             Text('No Transactions Detected', style: AppTextStyles.h2),
             const SizedBox(height: AppSpacing.sm),

@@ -4,6 +4,7 @@ import 'package:intl/intl.dart';
 import '../../../core/constants/app_colors.dart';
 import '../../../core/constants/app_text_styles.dart';
 import '../models/loan_model.dart';
+import 'package:fiscora/core/utils/money.dart';
 
 /// EMI summary, repayment progress, amortisation schedule and repayment log
 /// shown inside an expanded loan card. Renders nothing for a plain loan with
@@ -27,7 +28,7 @@ class _LoanEmiDetailsState extends State<LoanEmiDetails> {
     if (schedule.isEmpty && loan.repayments.isEmpty) {
       return const SizedBox.shrink();
     }
-    final fmt = NumberFormat('#,##,###');
+    final fmt = const MoneyFormat();
     final fmt2 = NumberFormat('#,##,##0.00');
     final accent = loan.type == 'given' ? AppColors.incomeGreen : AppColors.expenseRed;
     final next = loan.nextEmi;

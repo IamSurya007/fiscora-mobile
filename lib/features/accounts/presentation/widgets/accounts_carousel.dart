@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:intl/intl.dart';
 import '../../../../core/constants/app_colors.dart';
 import '../../../../core/constants/app_text_styles.dart';
 import '../../../../core/constants/app_spacing.dart';
@@ -9,6 +8,8 @@ import '../../services/account_providers.dart';
 import '../screens/add_edit_account_sheet.dart';
 import '../screens/account_detail_screen.dart';
 import '../../../../core/services/amount_privacy.dart';
+import 'package:fiscora/core/utils/money.dart';
+import 'package:fiscora/core/widgets/amount_text.dart';
 
 class AccountsCarousel extends ConsumerWidget {
   const AccountsCarousel({super.key});
@@ -17,7 +18,7 @@ class AccountsCarousel extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final hide = ref.watch(hideAmountsProvider);
     final accountsAsync = ref.watch(accountsStreamProvider);
-    final fmt = NumberFormat('#,##,###');
+    final fmt = const MoneyFormat();
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -50,7 +51,8 @@ class AccountsCarousel extends ConsumerWidget {
         ),
         const SizedBox(height: AppSpacing.sm),
         SizedBox(
-          height: 120,
+          // Grows with the system text size so the balance is never cut off.
+          height: 58 + MediaQuery.textScalerOf(context).scale(72),
           child: () {
             final accounts = accountsAsync.valueOrNull;
             if (accounts != null) {
@@ -118,7 +120,7 @@ class AccountsCarousel extends ConsumerWidget {
 class _AccountCard extends StatelessWidget {
   final Account account;
   final Color cardColor;
-  final NumberFormat fmt;
+  final MoneyFormat fmt;
   final VoidCallback onTap;
   final bool hide;
 
@@ -141,7 +143,7 @@ class _AccountCard extends StatelessWidget {
         color: cardColor,
         borderRadius: BorderRadius.circular(18),
         elevation: 2,
-        shadowColor: cardColor.withOpacity(0.3),
+        shadowColor: cardColor.withValues(alpha: 0.3),
         child: InkWell(
           onTap: onTap,
           borderRadius: BorderRadius.circular(18),
@@ -157,7 +159,7 @@ class _AccountCard extends StatelessWidget {
                     Container(
                       padding: const EdgeInsets.all(6),
                       decoration: BoxDecoration(
-                        color: Colors.white.withOpacity(0.2),
+                        color: Colors.white.withValues(alpha: 0.2),
                         borderRadius: BorderRadius.circular(8),
                       ),
                       child: Icon(
@@ -186,15 +188,19 @@ class _AccountCard extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      isCredit ? 'Outstanding' : 'Balance',
+                      account.isBalanceUnknown
+                          ? 'Balance not known yet'
+                          : isCredit ? 'Outstanding' : 'Balance',
                       style: AppTextStyles.caption.copyWith(
-                        color: Colors.white.withOpacity(0.7),
+                        color: Colors.white.withValues(alpha: 0.7),
                         fontSize: 10,
                       ),
                     ),
                     const SizedBox(height: 2),
-                    Text(
-                      maskAmount(hide, '₹${fmt.format(account.currentBalance)}'),
+                    AmountText(
+                      account.isBalanceUnknown
+                          ? 'Tap to set'
+                          : maskAmount(hide, '₹${fmt.format(account.currentBalance)}'),
                       style: AppTextStyles.h2.copyWith(
                         color: Colors.white,
                         fontSize: 18,
@@ -206,7 +212,7 @@ class _AccountCard extends StatelessWidget {
                       Text(
                         hide ? 'Limit: ₹ ••••' : 'Limit: ₹${fmt.format(account.creditLimit)}',
                         style: AppTextStyles.caption.copyWith(
-                          color: Colors.white.withOpacity(0.6),
+                          color: Colors.white.withValues(alpha: 0.6),
                           fontSize: 9,
                         ),
                       ),

@@ -19,6 +19,7 @@ import 'features/expenses/screens/add_expense_sheet.dart';
 import 'package:firebase_messaging/firebase_messaging.dart' show RemoteNotification;
 import 'core/services/push_service.dart';
 import 'core/services/privacy_service.dart';
+import 'core/utils/money.dart';
 
 /// Top-level authenticated shell — holds the floating nav + 5 screens.
 /// Nav index → page:
@@ -150,16 +151,12 @@ class _AppShellState extends ConsumerState<AppShell>
 
     if (pendingList.length >= _batchToastThreshold) {
       // Save all transactions silently
-      var saved = 0;
-      for (final txn in pendingList) {
-        if (await _autoSaveSmsTransaction(txn, showToast: false)) saved++;
-      }
-      await _smsService.clearPendingTransactions();
+      final saved = await _savePending(pendingList, showToast: false);
 
       if (mounted && saved > 0) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('⚡ $saved new transactions to review'),
+            content: Text('$saved new transaction${saved == 1 ? '' : 's'} to review'),
             backgroundColor: AppColors.primaryNavy,
             behavior: SnackBarBehavior.floating,
             duration: const Duration(seconds: 5),
@@ -180,11 +177,25 @@ class _AppShellState extends ConsumerState<AppShell>
         );
       }
     } else {
-      for (final txn in pendingList) {
-        await _autoSaveSmsTransaction(txn, showToast: true);
-      }
-      await _smsService.clearPendingTransactions();
+      await _savePending(pendingList, showToast: true);
     }
+  }
+
+  /// Saves each queued transaction on its own: one that fails stays queued for
+  /// the next resume and does not hold back the others.
+  Future<int> _savePending(List<ParsedSms> pending, {required bool showToast}) async {
+    var saved = 0;
+    final failed = <String>{};
+    for (final txn in pending) {
+      try {
+        if (await _autoSaveSmsTransaction(txn, showToast: showToast)) saved++;
+      } catch (e) {
+        debugPrint('Could not save a captured transaction: $e');
+        if (txn.queueId != null) failed.add(txn.queueId!);
+      }
+    }
+    await _smsService.clearPendingTransactions(keep: failed);
+    return saved;
   }
 
   /// Returns true if a new expense was saved (false for duplicates).
@@ -200,7 +211,7 @@ class _AppShellState extends ConsumerState<AppShell>
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            '${txn.isDebit ? '💸' : '💰'} ${txn.isDebit ? 'Saved' : 'Received'} · ₹${txn.amount.toStringAsFixed(0)} · ${txn.merchant}',
+            '${txn.isDebit ? 'Spent' : 'Received'} ${formatInr(txn.amount)} · ${txn.merchant}',
           ),
           backgroundColor: AppColors.primaryNavy,
           behavior: SnackBarBehavior.floating,

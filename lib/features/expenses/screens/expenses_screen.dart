@@ -18,6 +18,9 @@ import '../models/ledger_rules.dart';
 import '../widgets/delete_with_undo.dart';
 import '../../bills/upcoming_bills_screen.dart';
 import '../../insights/month_review_screen.dart';
+import 'package:fiscora/core/utils/money.dart';
+import 'package:fiscora/core/widgets/amount_text.dart';
+import 'package:fiscora/core/services/amount_privacy.dart';
 
 class ExpensesScreen extends ConsumerStatefulWidget {
   /// 0 = budget overview, 1 = transactions.
@@ -152,11 +155,16 @@ class _ExpensesScreenState extends ConsumerState<ExpensesScreen>
 
     final totalBudgeted = budget.values
         .fold(0.0, (s, v) => s + ((v['limit'] as num?)?.toDouble() ?? 0.0));
-    final totalSpent =
-        monthExpenses.where((e) => e.countsAsPersonalSpend).fold(
-              0.0,
-              (s, e) => s + e.amount,
-            );
+    // The headline is the sum of the category cards below it; other spending is
+    // shown separately so the two always add up.
+    double totalSpent = 0, unbudgeted = 0;
+    for (final MapEntry(:key, :value) in spent.entries) {
+      budget.containsKey(key) ? totalSpent += value : unbudgeted += value;
+    }
+    final income = monthExpenses.where((e) => e.countsAsPersonalIncome).fold(0.0, (s, e) => s - e.amount);
+    // Days left including today.
+    final daysLeft =
+        DateTime(_selectedMonth.year, _selectedMonth.month + 1, 0).day - DateTime.now().day + 1;
 
     if (budget.isEmpty) {
       return _EmptyBudgetState(
@@ -175,25 +183,21 @@ class _ExpensesScreenState extends ConsumerState<ExpensesScreen>
             child: BudgetOverviewCard(
               totalBudgeted: totalBudgeted,
               totalSpent: totalSpent,
+              unbudgetedSpent: unbudgeted,
+              income: income,
             ),
           ),
         ),
 
         // Safe to spend: what's left across budgets for the rest of this month.
-        if (_isCurrentMonth)
+        if (_isCurrentMonth && totalBudgeted > 0)
           SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(
                   AppSpacing.screenPadding, 0, AppSpacing.screenPadding, AppSpacing.lg),
               child: _SafeToSpend(
-                left: (totalBudgeted - spent.entries
-                        .where((e) => budget.containsKey(e.key))
-                        .fold(0.0, (s, e) => s + e.value))
-                    .clamp(0.0, double.infinity),
-                daysLeft: DateTime(_selectedMonth.year, _selectedMonth.month + 1, 1)
-                    .difference(DateTime.now())
-                    .inDays
-                    .clamp(1, 31),
+                left: totalBudgeted - totalSpent,
+                daysLeft: daysLeft,
               ),
             ),
           ),
@@ -341,7 +345,7 @@ class _ExpensesScreenState extends ConsumerState<ExpensesScreen>
                   color: AppColors.cardSurface,
                   borderRadius: BorderRadius.circular(AppSpacing.cardRadius),
                   border: Border.all(
-                    color: AppColors.accent.withOpacity(0.3),
+                    color: AppColors.accent.withValues(alpha: 0.3),
                     width: 1.5,
                   ),
                 ),
@@ -422,7 +426,7 @@ class _ExpensesScreenState extends ConsumerState<ExpensesScreen>
                       children: [
                         Text(
                           limit > 0
-                              ? '₹${NumberFormat('#,##,###').format(limit)}'
+                              ? '₹${const MoneyFormat().format(limit)}'
                               : isTracked
                                   ? 'Tracking'
                                   : 'No limit',
@@ -496,13 +500,20 @@ class _ExpensesScreenState extends ConsumerState<ExpensesScreen>
 
     final grouped = <String, List<Expense>>{};
     for (final e in filtered) {
-      final key = DateFormat('EEE, d MMM').format(e.date);
+      final key = DateFormat(e.date.year == DateTime.now().year ? 'EEE, d MMM' : 'EEE, d MMM yyyy').format(e.date);
       grouped.putIfAbsent(key, () => []).add(e);
     }
     final groupedKeys = grouped.keys.toList();
 
-    final totalOut = filtered.where((e) => e.countsAsSpend).fold(0.0, (s, e) => s + e.amount);
-    final totalIn = filtered.where((e) => e.countsAsIncome).fold(0.0, (s, e) => s - e.amount);
+    // Same rules as Home and Budget: personal only, no transfers, nothing marked
+    // "don't count". Business is totalled on its own line.
+    final hideAmounts = ref.watch(hideAmountsProvider);
+    String money(double v) => maskAmount(hideAmounts, '₹${const MoneyFormat().format(v)}');
+    final totalOut = filtered.where((e) => e.countsAsPersonalSpend).fold(0.0, (s, e) => s + e.amount);
+    final totalIn = filtered.where((e) => e.countsAsPersonalIncome).fold(0.0, (s, e) => s - e.amount);
+    final business = filtered.where((e) => !e.isPersonal);
+    final businessOut = business.where((e) => e.countsAsSpend).fold(0.0, (s, e) => s + e.amount);
+    final businessIn = business.where((e) => e.countsAsIncome).fold(0.0, (s, e) => s - e.amount);
 
     return CustomScrollView(
       slivers: [
@@ -516,7 +527,7 @@ class _ExpensesScreenState extends ConsumerState<ExpensesScreen>
               onChanged: (v) => setState(() => _query = v),
               textInputAction: TextInputAction.search,
               decoration: InputDecoration(
-                hintText: 'Search merchant, note, category or amount',
+                hintText: 'Search all transactions',
                 prefixIcon: const Icon(Icons.search_rounded),
                 suffixIcon: searching
                     ? IconButton(
@@ -560,15 +571,16 @@ class _ExpensesScreenState extends ConsumerState<ExpensesScreen>
           child: Padding(
             padding: const EdgeInsets.symmetric(
                 horizontal: AppSpacing.screenPadding),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  '${filtered.length} transactions',
-                  style: AppTextStyles.caption,
-                ),
                 Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
+                    Text(
+                      '${filtered.length} transaction${filtered.length == 1 ? '' : 's'}',
+                      style: AppTextStyles.caption,
+                    ),
                     if (_filterCategory != null || _filterAccountId != null)
                       GestureDetector(
                         onTap: () => setState(() {
@@ -582,22 +594,25 @@ class _ExpensesScreenState extends ConsumerState<ExpensesScreen>
                               fontWeight: FontWeight.w600),
                         ),
                       ),
-                    const SizedBox(width: 12),
-                    // Running totals of what is shown (like a spreadsheet's
-                    // status-bar sum), so filters and searches add up.
-                    Text(
-                      '-₹${NumberFormat('#,##,###').format(totalOut)}',
-                      style: AppTextStyles.h3.copyWith(color: AppColors.expenseRed),
-                    ),
-                    if (totalIn > 0) ...[
-                      const SizedBox(width: 8),
-                      Text(
-                        '+₹${NumberFormat('#,##,###').format(totalIn)}',
-                        style: AppTextStyles.h3.copyWith(color: AppColors.incomeGreen),
-                      ),
-                    ],
                   ],
                 ),
+                const SizedBox(height: 6),
+                // Running totals of what is shown (like a spreadsheet's
+                // status-bar sum), so filters and searches add up.
+                Row(
+                  children: [
+                    Expanded(child: _ListTotal(label: 'Spent', value: money(totalOut), color: AppColors.expenseRed)),
+                    const SizedBox(width: 12),
+                    Expanded(child: _ListTotal(label: 'Income', value: money(totalIn), color: AppColors.incomeGreen)),
+                  ],
+                ),
+                if (businessOut > 0 || businessIn > 0) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    'Business, not included: ${money(businessOut)} out · ${money(businessIn)} in',
+                    style: AppTextStyles.caption,
+                  ),
+                ],
               ],
             ),
           ),
@@ -708,7 +723,7 @@ class _ExpensesScreenState extends ConsumerState<ExpensesScreen>
                 padding: const EdgeInsets.all(AppSpacing.xl),
                 child: Column(
                   children: [
-                    const Text('🗒️', style: TextStyle(fontSize: 36)),
+                    const Icon(Icons.receipt_long_rounded, size: 36, color: AppColors.mutedText),
                     const SizedBox(height: AppSpacing.sm),
                     Text('No transactions', style: AppTextStyles.h3),
                     Text(
@@ -983,7 +998,7 @@ class _EmptyBudgetState extends StatelessWidget {
               width: 72,
               height: 72,
               decoration: BoxDecoration(
-                color: AppColors.accent.withOpacity(0.1),
+                color: AppColors.accent.withValues(alpha: 0.1),
                 shape: BoxShape.circle,
               ),
               child: const Icon(Icons.pie_chart_rounded,
@@ -1087,6 +1102,22 @@ class _MonthSelector extends StatelessWidget {
 }
 
 /// "₹X safe to spend · about ₹Y a day" for the rest of the month.
+class _ListTotal extends StatelessWidget {
+  final String label;
+  final String value;
+  final Color color;
+  const _ListTotal({required this.label, required this.value, required this.color});
+
+  @override
+  Widget build(BuildContext context) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: AppTextStyles.caption),
+          AmountText(value, style: AppTextStyles.h3.copyWith(color: color)),
+        ],
+      );
+}
+
 class _SafeToSpend extends StatelessWidget {
   final double left;
   final int daysLeft;
@@ -1094,21 +1125,25 @@ class _SafeToSpend extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final fmt = NumberFormat('#,##,###');
+    final fmt = const MoneyFormat();
+    final over = left <= 0;
+    final color = over ? AppColors.expenseRed : AppColors.incomeGreen;
+    final days = daysLeft == 1 ? 'today is the last day' : '$daysLeft days left';
     return Container(
       padding: const EdgeInsets.all(AppSpacing.md),
       decoration: BoxDecoration(
-        color: AppColors.incomeGreen.withOpacity(0.08),
+        color: color.withValues(alpha: 0.08),
         borderRadius: BorderRadius.circular(AppSpacing.cardRadius),
       ),
       child: Row(
         children: [
-          const Icon(Icons.savings_rounded, color: AppColors.incomeGreen),
+          Icon(over ? Icons.warning_amber_rounded : Icons.savings_rounded, color: color),
           const SizedBox(width: AppSpacing.sm),
           Expanded(
             child: Text(
-              '₹${fmt.format(left)} safe to spend · about ₹${fmt.format(left / daysLeft)} a day '
-              'for $daysLeft more day${daysLeft == 1 ? '' : 's'}',
+              over
+                  ? 'Budget used up · $days this month'
+                  : '₹${fmt.format(left)} safe to spend · about ₹${fmt.format((left / daysLeft).floor())} a day, $days',
               style: AppTextStyles.labelBold,
             ),
           ),

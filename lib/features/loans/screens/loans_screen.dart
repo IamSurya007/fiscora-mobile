@@ -10,6 +10,8 @@ import '../services/loan_providers.dart';
 import 'add_loan_sheet.dart';
 import 'loan_emi_details.dart';
 import 'record_repayment_sheet.dart';
+import 'package:fiscora/core/utils/money.dart';
+import 'package:fiscora/core/widgets/amount_text.dart';
 
 class LoansScreen extends ConsumerWidget {
   const LoansScreen({super.key});
@@ -20,7 +22,7 @@ class LoansScreen extends ConsumerWidget {
     final taken = loansData.taken;
     final given = loansData.given;
 
-    final fmt = NumberFormat('#,##,###');
+    final fmt = const MoneyFormat();
     final totalOwed =
         taken.where((l) => l.status != 'paid').fold(0.0, (s, l) => s + l.outstanding);
     final totalOwedToMe =
@@ -249,7 +251,7 @@ class _LoanCardState extends ConsumerState<LoanCard> {
   @override
   Widget build(BuildContext context) {
     final loan = widget.loan;
-    final fmt = NumberFormat('#,##,###');
+    final fmt = const MoneyFormat();
     final isGiven = loan.type == 'given';
     final daysLeft = loan.daysRemaining;
     final isPaid = loan.status == 'paid';
@@ -284,14 +286,14 @@ class _LoanCardState extends ConsumerState<LoanCard> {
       ),
       decoration: BoxDecoration(
         color: isPaid
-            ? AppColors.cardSurface.withOpacity(0.7)
+            ? AppColors.cardSurface.withValues(alpha: 0.7)
             : isOverdue
-                ? AppColors.statusOverdueBackground.withOpacity(0.3)
+                ? AppColors.statusOverdueBackground.withValues(alpha: 0.3)
                 : AppColors.cardSurface,
         borderRadius: BorderRadius.circular(AppSpacing.cardRadius),
         border: Border.all(
           color: isOverdue
-              ? AppColors.expenseRed.withOpacity(0.4)
+              ? AppColors.expenseRed.withValues(alpha: 0.4)
               : AppColors.borderLight,
         ),
       ),
@@ -312,8 +314,8 @@ class _LoanCardState extends ConsumerState<LoanCard> {
                     height: 38,
                     decoration: BoxDecoration(
                       color: isGiven
-                          ? AppColors.incomeGreen.withOpacity(0.12)
-                          : AppColors.expenseRed.withOpacity(0.12),
+                          ? AppColors.incomeGreen.withValues(alpha: 0.12)
+                          : AppColors.expenseRed.withValues(alpha: 0.12),
                       borderRadius: BorderRadius.circular(10),
                     ),
                     child: Center(
@@ -348,19 +350,24 @@ class _LoanCardState extends ConsumerState<LoanCard> {
                         const SizedBox(height: 2),
                         Row(
                           children: [
-                            Text(
-                              isGiven ? 'Owed to you' : 'You owe',
-                              style: AppTextStyles.caption.copyWith(
-                                color: isGiven
-                                    ? AppColors.incomeGreen
-                                    : AppColors.expenseRed,
-                                fontWeight: FontWeight.w600,
-                                fontSize: 11,
+                            Flexible(
+                              child: Text(
+                                isGiven ? 'Owed to you' : 'You owe',
+                                style: AppTextStyles.caption.copyWith(
+                                  color: isGiven
+                                      ? AppColors.incomeGreen
+                                      : AppColors.expenseRed,
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 11,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                               ),
                             ),
                             if (nextDue != null && !isPaid) ...[
                               Text(' · ', style: AppTextStyles.caption),
-                              Text(
+                              Flexible(
+                                child: Text(
                                 isOverdue
                                     ? 'Overdue (${daysLeft?.abs()}d)'
                                     : loan.isEmi
@@ -374,6 +381,9 @@ class _LoanCardState extends ConsumerState<LoanCard> {
                                       isOverdue ? FontWeight.bold : null,
                                   fontSize: 11,
                                 ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                ),
                               ),
                             ],
                           ],
@@ -382,6 +392,7 @@ class _LoanCardState extends ConsumerState<LoanCard> {
                     ),
                   ),
                   // Amount + Status Pill + Chevron
+                  const SizedBox(width: 8),
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -501,7 +512,7 @@ class _LoanCardState extends ConsumerState<LoanCard> {
                               padding: const EdgeInsets.symmetric(
                                   horizontal: 10, vertical: 5),
                               decoration: BoxDecoration(
-                                color: AppColors.expenseRed.withOpacity(0.1),
+                                color: AppColors.expenseRed.withValues(alpha: 0.1),
                                 borderRadius: BorderRadius.circular(6),
                               ),
                               child: Row(
@@ -684,7 +695,7 @@ class _SummaryCard extends StatelessWidget {
       decoration: BoxDecoration(
         color: bgColor,
         borderRadius: BorderRadius.circular(AppSpacing.cardRadius),
-        border: Border.all(color: color.withOpacity(0.15)),
+        border: Border.all(color: color.withValues(alpha: 0.15)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -692,7 +703,7 @@ class _SummaryCard extends StatelessWidget {
           Text(label,
               style: AppTextStyles.caption.copyWith(color: color)),
           const SizedBox(height: 4),
-          Text(amount,
+          AmountText(amount,
               style: AppTextStyles.h2.copyWith(color: color)),
         ],
       ),
@@ -719,7 +730,7 @@ class _EmptySection extends StatelessWidget {
         child: Center(
           child: Text(
             type == 'taken'
-                ? 'No loans taken — you\'re debt free! 🎉'
+                ? 'No loans taken — you\'re debt free!'
                 : 'No loans given out',
             style: AppTextStyles.bodySmall,
           ),

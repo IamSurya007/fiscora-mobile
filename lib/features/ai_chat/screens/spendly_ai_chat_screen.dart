@@ -83,7 +83,7 @@ class _SpendlyAiChatScreenState extends ConsumerState<SpendlyAiChatScreen>
       appBar: AppBar(
         backgroundColor: AppColors.primaryNavy,
         elevation: 2,
-        shadowColor: AppColors.primaryNavy.withOpacity(0.3),
+        shadowColor: AppColors.primaryNavy.withValues(alpha: 0.3),
         leading: IconButton(
           icon: const Icon(Icons.arrow_back_ios_new_rounded, color: Colors.white, size: 20),
           onPressed: () => Navigator.pop(context),
@@ -101,7 +101,7 @@ class _SpendlyAiChatScreenState extends ConsumerState<SpendlyAiChatScreen>
                 shape: BoxShape.circle,
                 boxShadow: [
                   BoxShadow(
-                    color: const Color(0xFF3D7FE8).withOpacity(0.5),
+                    color: const Color(0xFF3D7FE8).withValues(alpha: 0.5),
                     blurRadius: 8,
                     spreadRadius: 1,
                   ),
@@ -148,7 +148,7 @@ class _SpendlyAiChatScreenState extends ConsumerState<SpendlyAiChatScreen>
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: AppTextStyles.caption.copyWith(
-                            color: Colors.white.withOpacity(0.7),
+                            color: Colors.white.withValues(alpha: 0.7),
                             fontSize: 11,
                           ),
                         ),
@@ -164,14 +164,14 @@ class _SpendlyAiChatScreenState extends ConsumerState<SpendlyAiChatScreen>
           if (messages.isNotEmpty || chatState.conversationId != null)
             IconButton(
               tooltip: 'New chat',
-              icon: Icon(Icons.add_comment_rounded, color: Colors.white.withOpacity(0.85)),
+              icon: Icon(Icons.add_comment_rounded, color: Colors.white.withValues(alpha: 0.85)),
               onPressed: isGenerating
                   ? null
                   : () => ref.read(ragChatNotifierProvider.notifier).newChat(),
             ),
           IconButton(
             tooltip: 'Chat history',
-            icon: Icon(Icons.history_rounded, color: Colors.white.withOpacity(0.85)),
+            icon: Icon(Icons.history_rounded, color: Colors.white.withValues(alpha: 0.85)),
             onPressed: () => showChatHistorySheet(context),
           ),
         ],
@@ -242,7 +242,7 @@ class _SpendlyAiChatScreenState extends ConsumerState<SpendlyAiChatScreen>
               gradient: LinearGradient(
                 colors: [
                   AppColors.primaryNavy,
-                  AppColors.primaryNavy.withOpacity(0.9),
+                  AppColors.primaryNavy.withValues(alpha: 0.9),
                 ],
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
@@ -250,7 +250,7 @@ class _SpendlyAiChatScreenState extends ConsumerState<SpendlyAiChatScreen>
               borderRadius: BorderRadius.circular(24),
               boxShadow: [
                 BoxShadow(
-                  color: AppColors.primaryNavy.withOpacity(0.15),
+                  color: AppColors.primaryNavy.withValues(alpha: 0.15),
                   blurRadius: 16,
                   offset: const Offset(0, 8),
                 ),
@@ -261,7 +261,7 @@ class _SpendlyAiChatScreenState extends ConsumerState<SpendlyAiChatScreen>
                 Container(
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
-                    color: Colors.white.withOpacity(0.1),
+                    color: Colors.white.withValues(alpha: 0.1),
                     shape: BoxShape.circle,
                   ),
                   child: const Icon(
@@ -283,7 +283,7 @@ class _SpendlyAiChatScreenState extends ConsumerState<SpendlyAiChatScreen>
                   'Ask anything about your spending, budgets, loans, or financial advice.',
                   textAlign: TextAlign.center,
                   style: AppTextStyles.bodyMedium.copyWith(
-                    color: Colors.white.withOpacity(0.8),
+                    color: Colors.white.withValues(alpha: 0.8),
                     fontSize: 13,
                   ),
                 ),
@@ -320,7 +320,7 @@ class _SpendlyAiChatScreenState extends ConsumerState<SpendlyAiChatScreen>
                     border: Border.all(color: AppColors.borderLight),
                     boxShadow: [
                       BoxShadow(
-                        color: Colors.black.withOpacity(0.02),
+                        color: Colors.black.withValues(alpha: 0.02),
                         blurRadius: 6,
                         offset: const Offset(0, 2),
                       ),
@@ -345,7 +345,7 @@ class _SpendlyAiChatScreenState extends ConsumerState<SpendlyAiChatScreen>
                       Icon(
                         Icons.arrow_forward_ios_rounded,
                         size: 14,
-                        color: AppColors.accent.withOpacity(0.7),
+                        color: AppColors.accent.withValues(alpha: 0.7),
                       ),
                     ],
                   ),
@@ -368,7 +368,7 @@ class _SpendlyAiChatScreenState extends ConsumerState<SpendlyAiChatScreen>
         color: Colors.white,
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(0.04),
+            color: Colors.black.withValues(alpha: 0.04),
             blurRadius: 10,
             offset: const Offset(0, -4),
           ),
@@ -437,7 +437,7 @@ class _SpendlyAiChatScreenState extends ConsumerState<SpendlyAiChatScreen>
                   boxShadow: canSend
                       ? [
                           BoxShadow(
-                            color: AppColors.accent.withOpacity(0.3),
+                            color: AppColors.accent.withValues(alpha: 0.3),
                             blurRadius: 8,
                             offset: const Offset(0, 3),
                           )
@@ -560,12 +560,12 @@ class _ChatMessageBubble extends StatelessWidget {
                     ),
                     border: Border.all(
                       color: message.isError
-                          ? AppColors.expenseRed.withOpacity(0.5)
+                          ? AppColors.expenseRed.withValues(alpha: 0.5)
                           : const Color(0xFF1E293B),
                     ),
                     boxShadow: [
                       BoxShadow(
-                        color: Colors.black.withOpacity(0.08),
+                        color: Colors.black.withValues(alpha: 0.08),
                         blurRadius: 10,
                         offset: const Offset(0, 4),
                       ),
@@ -599,7 +599,7 @@ class _ChatMessageBubble extends StatelessWidget {
                             ),
                             listBullet: const TextStyle(color: Color(0xFF64B5F6)),
                             code: TextStyle(
-                              backgroundColor: Colors.black.withOpacity(0.3),
+                              backgroundColor: Colors.black.withValues(alpha: 0.3),
                               color: const Color(0xFF64B5F6),
                               fontFamily: 'monospace',
                             ),
@@ -638,7 +638,7 @@ class _ChatMessageBubble extends StatelessWidget {
                                   color: const Color(0xFF1E293B),
                                   borderRadius: BorderRadius.circular(12),
                                   border: Border.all(
-                                    color: AppColors.accent.withOpacity(0.2),
+                                    color: AppColors.accent.withValues(alpha: 0.2),
                                   ),
                                 ),
                                 child: Row(
@@ -661,7 +661,7 @@ class _ChatMessageBubble extends StatelessWidget {
                                         vertical: 1,
                                       ),
                                       decoration: BoxDecoration(
-                                        color: AppColors.accent.withOpacity(0.2),
+                                        color: AppColors.accent.withValues(alpha: 0.2),
                                         borderRadius: BorderRadius.circular(6),
                                       ),
                                       child: Text(
@@ -791,7 +791,7 @@ class _TypingDotsIndicatorState extends State<_TypingDotsIndicator>
               width: 8,
               height: 8,
               decoration: BoxDecoration(
-                color: const Color(0xFF64B5F6).withOpacity(opacity.clamp(0.2, 1.0)),
+                color: const Color(0xFF64B5F6).withValues(alpha: opacity.clamp(0.2, 1.0)),
                 shape: BoxShape.circle,
               ),
             );

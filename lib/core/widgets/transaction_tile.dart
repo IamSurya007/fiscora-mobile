@@ -9,6 +9,9 @@ import '../../features/accounts/services/account_providers.dart';
 import '../../features/categories/services/category_providers.dart';
 import '../../features/categories/widgets/category_icon.dart';
 import '../services/amount_privacy.dart';
+import 'package:fiscora/core/utils/money.dart';
+import 'package:fiscora/core/widgets/amount_text.dart';
+import 'package:fiscora/features/expenses/models/ledger_rules.dart';
 
 /// Fold / Axio style transaction tile — compact collapsed state, rich expanded state on tap.
 class TransactionTile extends ConsumerStatefulWidget {
@@ -34,13 +37,14 @@ class _TransactionTileState extends ConsumerState<TransactionTile> {
   Widget build(BuildContext context) {
     final expense = widget.expense;
     final isDebit = expense.amount > 0;
-    final isTransfer = expense.transferAccountId.isNotEmpty;
+    final isTransfer = expense.isTransfer;
+    final isBetweenAccounts = expense.transferAccountId.isNotEmpty;
     // A transfer is never "excluded" in the spend sense; it just isn't spend.
     final isExcluded = !expense.isCountedAsSpend && !isTransfer;
     final hide = ref.watch(hideAmountsProvider);
     final rawAmountText = isTransfer
-        ? '₹${NumberFormat('#,##,###').format(expense.amount.abs())}'
-        : '${isDebit ? '-' : '+'}₹${NumberFormat('#,##,###').format(expense.amount.abs())}';
+        ? '₹${const MoneyFormat().format(expense.amount.abs())}'
+        : '${isDebit ? '-' : '+'}₹${const MoneyFormat().format(expense.amount.abs())}';
     final amountText = maskAmount(hide, rawAmountText);
 
     final accounts = ref.watch(accountsStreamProvider).valueOrNull ?? [];
@@ -48,7 +52,7 @@ class _TransactionTileState extends ConsumerState<TransactionTile> {
     final account = matchingAccounts.isNotEmpty ? matchingAccounts.first : null;
     final accountName = account?.name ?? '';
     final toMatches = accounts.where((a) => a.id == expense.transferAccountId);
-    final transferLabel = isTransfer
+    final transferLabel = isBetweenAccounts
         ? '${accountName.isEmpty ? 'Account' : accountName} → ${toMatches.isNotEmpty ? toMatches.first.name : 'Account'}'
         : null;
 
@@ -62,7 +66,8 @@ class _TransactionTileState extends ConsumerState<TransactionTile> {
         .leaf(expense.categoryId, expense.subcategoryId, isCredit: !isDebit)
         .name;
 
-    final dateFormatted = DateFormat('d MMM · h:mm a').format(expense.date);
+    final day = expense.date.year == DateTime.now().year ? 'd MMM' : 'd MMM yyyy';
+    final dateFormatted = DateFormat('$day · h:mm a').format(expense.date);
 
     return InkWell(
       onTap: () {
@@ -81,7 +86,7 @@ class _TransactionTileState extends ConsumerState<TransactionTile> {
         ),
         decoration: BoxDecoration(
           color: _isExpanded
-              ? AppColors.primaryNavy.withOpacity(0.02)
+              ? AppColors.primaryNavy.withValues(alpha: 0.02)
               : Colors.transparent,
           borderRadius: BorderRadius.circular(AppSpacing.cardRadius),
         ),
@@ -119,7 +124,11 @@ class _TransactionTileState extends ConsumerState<TransactionTile> {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        _isExpanded ? dateFormatted : '$leafName · ${DateFormat('d MMM').format(expense.date)}',
+                        _isExpanded ? dateFormatted : [
+                                if (!expense.isPersonal) 'Business',
+                                leafName,
+                                DateFormat(day).format(expense.date),
+                              ].join(' · '),
                         style: AppTextStyles.caption,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
@@ -127,12 +136,16 @@ class _TransactionTileState extends ConsumerState<TransactionTile> {
                     ],
                   ),
                 ),
+                const SizedBox(width: AppSpacing.sm),
                 // Amount + Expand Chevron
-                Column(
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.36),
+                  child: Column(
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
-                    Text(
+                    AmountText(
                       amountText,
+                      alignment: Alignment.centerRight,
                       style: AppTextStyles.amountStyle(
                         isDebit: isDebit,
                         fontSize: 15,
@@ -149,6 +162,7 @@ class _TransactionTileState extends ConsumerState<TransactionTile> {
                       color: AppColors.mutedText,
                     ),
                   ],
+                ),
                 ),
               ],
             ),
@@ -184,7 +198,7 @@ class _TransactionTileState extends ConsumerState<TransactionTile> {
                             icon: Icons.account_balance_wallet_rounded,
                             label: accountName,
                             color: Color(account.colorValue),
-                            bgColor: Color(account.colorValue).withOpacity(0.12),
+                            bgColor: Color(account.colorValue).withValues(alpha: 0.12),
                           ),
                         // Payment method chip
                         _MetaChip(
@@ -199,7 +213,7 @@ class _TransactionTileState extends ConsumerState<TransactionTile> {
                             icon: Icons.sync_rounded,
                             label: expense.source == 'notification' ? 'UPI APP' : expense.source.toUpperCase(),
                             color: AppColors.accent,
-                            bgColor: AppColors.accent.withOpacity(0.1),
+                            bgColor: AppColors.accent.withValues(alpha: 0.1),
                           ),
                         // Excluded pill
                         if (isExcluded)

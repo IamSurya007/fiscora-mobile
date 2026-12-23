@@ -21,7 +21,11 @@ import '../../categories/screens/merchant_rules_screen.dart';
 import '../../business/business_pnl_screen.dart';
 import '../../tax/tax_screen.dart';
 import '../../customers/customers_screen.dart';
+import '../../business_card/business_card_screen.dart';
 import '../../../core/sync/sync_engine.dart';
+import 'package:fiscora/core/utils/money.dart';
+import 'package:fiscora/core/widgets/amount_text.dart';
+import 'package:fiscora/core/services/amount_privacy.dart';
 
 class ProfileScreen extends ConsumerStatefulWidget {
   final User user;
@@ -230,8 +234,8 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> with WidgetsBindi
     if (confirmed != true || !mounted) return;
 
     // Stop sync so a pending upload can't recreate data after the delete.
-    await SyncEngine.instance.suspend();
     _snack('Deleting your account…');
+    await SyncEngine.instance.suspend().timeout(const Duration(seconds: 10), onTimeout: () {});
     try {
       await _privacy.deleteAccount();
     } catch (e) {
@@ -240,6 +244,68 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> with WidgetsBindi
       return;
     }
     await signOutAndClearLocalData(ref);
+  }
+
+  Future<int> _pendingChanges() async {
+    try {
+      return await SyncEngine.instance.pendingOutboxCount();
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  /// Local data is wiped on sign-out, so changes not uploaded yet get one short
+  /// try. Usually there are none and this returns at once. Returns false if
+  /// the user chose to stay signed in.
+  Future<bool> _uploadPendingChanges() async {
+    if (await _pendingChanges() == 0) return true;
+    if (!mounted) return false;
+
+    final navigator = Navigator.of(context, rootNavigator: true);
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const PopScope(
+        canPop: false,
+        child: AlertDialog(
+          content: Row(
+            children: [
+              SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.5)),
+              SizedBox(width: 16),
+              Expanded(child: Text('Saving your last changes…')),
+            ],
+          ),
+        ),
+      ),
+    );
+    try {
+      await SyncEngine.instance.syncNow().timeout(const Duration(seconds: 6));
+    } catch (e) {
+      debugPrint('Pre-sign-out sync did not finish: $e');
+    }
+    if (navigator.mounted) navigator.pop();
+
+    final pending = await _pendingChanges();
+    if (pending == 0) return true;
+    if (!mounted) return false;
+    final discard = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Unsynced changes'),
+        content: Text(
+          '$pending change${pending == 1 ? '' : 's'} could not be uploaded yet '
+          '(are you offline?). Signing out now will lose ${pending == 1 ? 'it' : 'them'}.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Stay signed in')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Sign out anyway', style: TextStyle(color: AppColors.expenseRed)),
+          ),
+        ],
+      ),
+    );
+    return discard == true;
   }
 
   Future<void> _showSignOutDialog(BuildContext context) async {
@@ -295,38 +361,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> with WidgetsBindi
 
     if (confirmed != true) return;
 
-    // Push local changes first; local data is wiped on sign-out. Bounded so a
-    // slow or unreachable server can't leave the button doing nothing.
-    var pending = 0;
-    try {
-      await SyncEngine.instance.syncNow().timeout(const Duration(seconds: 15));
-    } catch (e) {
-      debugPrint('Pre-sign-out sync did not finish: $e');
-    }
-    try {
-      pending = await SyncEngine.instance.pendingOutboxCount();
-    } catch (_) {}
-    if (pending > 0 && context.mounted) {
-      final discard = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Unsynced changes'),
-          content: Text(
-            '$pending change${pending == 1 ? '' : 's'} could not be uploaded yet '
-            '(are you offline?). Signing out now will lose them.',
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Stay signed in')),
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Sign out anyway', style: TextStyle(color: AppColors.expenseRed)),
-            ),
-          ],
-        ),
-      );
-      if (discard != true) return;
-    }
-
+    if (!await _uploadPendingChanges() || !mounted) return;
     await signOutAndClearLocalData(ref);
   }
 
@@ -334,7 +369,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> with WidgetsBindi
   Widget build(BuildContext context) {
     final user = widget.user;
     final firstName = (user.displayName ?? 'User').split(' ').first;
-    final fmt = NumberFormat('#,##,###');
+    final fmt = const MoneyFormat();
 
     final income = ref.watch(monthlyIncomeProvider);
     final spends = ref.watch(monthlyExpensesProvider);
@@ -380,7 +415,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> with WidgetsBindi
                 children: [
                   CircleAvatar(
                     radius: 30,
-                    backgroundColor: Colors.white.withOpacity(0.15),
+                    backgroundColor: Colors.white.withValues(alpha: 0.15),
                     backgroundImage: user.photoURL != null
                         ? NetworkImage(user.photoURL!)
                         : null,
@@ -399,12 +434,16 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> with WidgetsBindi
                         Text(
                           user.displayName ?? 'User',
                           style: AppTextStyles.h2.copyWith(color: Colors.white),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
                         ),
                         const SizedBox(height: 2),
                         Text(
                           user.email ?? '',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: AppTextStyles.caption.copyWith(
-                            color: Colors.white.withOpacity(0.65),
+                            color: Colors.white.withValues(alpha: 0.65),
                           ),
                         ),
                         if (memberSince != null) ...[
@@ -412,7 +451,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> with WidgetsBindi
                           Text(
                             'Member since $memberSince',
                             style: AppTextStyles.caption.copyWith(
-                              color: Colors.white.withOpacity(0.45),
+                              color: Colors.white.withValues(alpha: 0.45),
                               fontSize: 11,
                             ),
                           ),
@@ -458,14 +497,14 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> with WidgetsBindi
                     icon: Icons.arrow_downward_rounded,
                     iconColor: AppColors.incomeGreen,
                     label: 'Income',
-                    value: income > 0 ? '₹${fmt.format(income)}' : '—',
+                    value: income > 0 ? maskAmount(ref.watch(hideAmountsProvider), '₹${fmt.format(income)}') : '—',
                   ),
                   _divider(),
                   _SummaryStat(
                     icon: Icons.arrow_upward_rounded,
                     iconColor: AppColors.expenseRed,
                     label: 'Spent',
-                    value: spends > 0 ? '₹${fmt.format(spends)}' : '—',
+                    value: spends > 0 ? maskAmount(ref.watch(hideAmountsProvider), '₹${fmt.format(spends)}') : '—',
                   ),
                   _divider(),
                   _SummaryStat(
@@ -562,6 +601,18 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> with WidgetsBindi
                       Navigator.push(
                         context,
                         MaterialPageRoute(builder: (_) => const BusinessPnlScreen()),
+                      );
+                    },
+                  ),
+                  const Divider(height: 1, color: AppColors.borderLight),
+                  _MenuItem(
+                    icon: Icons.contact_page_rounded,
+                    label: 'Business card',
+                    sublabel: 'Share your contact details by QR code or link',
+                    onTap: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(builder: (_) => const BusinessCardScreen()),
                       );
                     },
                   ),
@@ -830,18 +881,20 @@ class _SummaryStat extends StatelessWidget {
             width: 36,
             height: 36,
             decoration: BoxDecoration(
-              color: iconColor.withOpacity(0.1),
+              color: iconColor.withValues(alpha: 0.1),
               borderRadius: BorderRadius.circular(10),
             ),
             child: Icon(icon, size: 18, color: iconColor),
           ),
           const SizedBox(height: 6),
-          Text(
+          AmountText(
             value,
+            alignment: Alignment.center,
             style: AppTextStyles.h3.copyWith(fontSize: 15),
           ),
-          Text(
+          AmountText(
             label,
+            alignment: Alignment.center,
             style: AppTextStyles.caption.copyWith(fontSize: 11),
           ),
         ],
@@ -860,7 +913,7 @@ class _StatusBadge extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
-        color: color.withOpacity(on ? 0.12 : 0.1),
+        color: color.withValues(alpha: on ? 0.12 : 0.1),
         borderRadius: BorderRadius.circular(8),
       ),
       child: Text(

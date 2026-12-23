@@ -40,7 +40,7 @@ class NetWorthSparkline extends StatelessWidget {
               color: color,
               barWidth: 2,
               dotData: const FlDotData(show: false),
-              belowBarData: BarAreaData(show: true, color: color.withOpacity(0.12)),
+              belowBarData: BarAreaData(show: true, color: color.withValues(alpha: 0.12)),
             ),
           ],
         ),

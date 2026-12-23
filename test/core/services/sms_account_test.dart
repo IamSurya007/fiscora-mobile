@@ -28,6 +28,11 @@ class FakeAccounts implements IAccountRepository {
     removed.add(id);
   }
 
+  final settled = <({String id, double amount, double? reported})>[];
+  @override
+  Future<void> settleImported(String id, {required DateTime at, required double amount, double? reportedBalance}) async =>
+      settled.add((id: id, amount: amount, reported: reportedBalance));
+
   @override
   dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
 }

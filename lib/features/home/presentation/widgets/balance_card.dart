@@ -7,6 +7,8 @@ import '../../../../core/constants/app_spacing.dart';
 import '../../../expenses/services/expense_providers.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import '../../../../core/services/amount_privacy.dart';
+import 'package:fiscora/core/utils/money.dart';
+import 'package:fiscora/core/widgets/amount_text.dart';
 
 /// Monthly money-flow card: Income received vs Spends made vs what's left.
 /// Replaces the old "Liquid Balance" card which showed an unreliable account sum.
@@ -23,11 +25,11 @@ class BalanceCard extends ConsumerWidget {
     final left = ref.watch(monthlyLeftProvider);
     final now = DateTime.now();
     final month = DateFormat('MMMM yyyy').format(now);
-    final fmt = NumberFormat('#,##,###');
+    final fmt = const MoneyFormat();
 
     final bool isSurplus = left >= 0;
     final leftColor = isSurplus ? AppColors.incomeGreen : AppColors.expenseRed;
-    final leftLabel = isSurplus ? 'Remaining' : 'Over budget';
+    final leftLabel = isSurplus ? 'Remaining' : 'Overspent';
 
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: AppSpacing.screenPadding),
@@ -36,7 +38,7 @@ class BalanceCard extends ConsumerWidget {
         borderRadius: BorderRadius.circular(AppSpacing.largeRadius),
         boxShadow: [
           BoxShadow(
-            color: AppColors.primaryNavy.withOpacity(0.22),
+            color: AppColors.primaryNavy.withValues(alpha: 0.22),
             blurRadius: 24,
             offset: const Offset(0, 8),
           ),
@@ -53,17 +55,21 @@ class BalanceCard extends ConsumerWidget {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(
-                  month,
-                  style: AppTextStyles.label.copyWith(
-                    color: Colors.white.withOpacity(0.55),
-                    letterSpacing: 0.5,
+                Flexible(
+                  child: Text(
+                    month,
+                    style: AppTextStyles.label.copyWith(
+                      color: Colors.white.withValues(alpha: 0.55),
+                      letterSpacing: 0.5,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                   decoration: BoxDecoration(
-                    color: Colors.white.withOpacity(0.12),
+                    color: Colors.white.withValues(alpha: 0.12),
                     borderRadius: BorderRadius.circular(20),
                   ),
                   child: Row(
@@ -73,7 +79,7 @@ class BalanceCard extends ConsumerWidget {
                       Text(
                         'This Month',
                         style: AppTextStyles.caption.copyWith(
-                          color: Colors.white.withOpacity(0.9),
+                          color: Colors.white.withValues(alpha: 0.9),
                           fontWeight: FontWeight.w600,
                         ),
                       ),
@@ -100,7 +106,7 @@ class BalanceCard extends ConsumerWidget {
                             width: 20,
                             height: 20,
                             decoration: BoxDecoration(
-                              color: AppColors.incomeGreen.withOpacity(0.2),
+                              color: AppColors.incomeGreen.withValues(alpha: 0.2),
                               borderRadius: BorderRadius.circular(6),
                             ),
                             child: const Icon(
@@ -113,14 +119,14 @@ class BalanceCard extends ConsumerWidget {
                           Text(
                             'Income',
                             style: AppTextStyles.caption.copyWith(
-                              color: Colors.white.withOpacity(0.65),
+                              color: Colors.white.withValues(alpha: 0.65),
                               fontWeight: FontWeight.w500,
                             ),
                           ),
                         ],
                       ),
                       const SizedBox(height: 4),
-                      Text(
+                      AmountText(
                         maskAmount(hide, income > 0 ? '₹${fmt.format(income)}' : '₹0'),
                         style: AppTextStyles.balanceLarge.copyWith(
                           color: Colors.white,
@@ -144,7 +150,7 @@ class BalanceCard extends ConsumerWidget {
             ),
             padding: const EdgeInsets.all(AppSpacing.md),
             decoration: BoxDecoration(
-              color: Colors.white.withOpacity(0.08),
+              color: Colors.white.withValues(alpha: 0.08),
               borderRadius: BorderRadius.circular(16),
             ),
             child: Row(
@@ -154,13 +160,13 @@ class BalanceCard extends ConsumerWidget {
                   value: maskAmount(hide, '₹${fmt.format(spends)}'),
                   valueColor: spends > 0 ? AppColors.expenseRed : Colors.white,
                   icon: Icons.arrow_upward_rounded,
-                  iconBg: AppColors.expenseRed.withOpacity(0.18),
+                  iconBg: AppColors.expenseRed.withValues(alpha: 0.18),
                   iconColor: AppColors.expenseRed,
                 ),
                 Container(
                   width: 1,
                   height: 36,
-                  color: Colors.white.withOpacity(0.15),
+                  color: Colors.white.withValues(alpha: 0.15),
                   margin: const EdgeInsets.symmetric(horizontal: 12),
                 ),
                 _FlowStat(
@@ -170,7 +176,7 @@ class BalanceCard extends ConsumerWidget {
                   icon: isSurplus
                       ? Icons.savings_rounded
                       : Icons.warning_amber_rounded,
-                  iconBg: leftColor.withOpacity(0.18),
+                  iconBg: leftColor.withValues(alpha: 0.18),
                   iconColor: leftColor,
                 ),
               ],
@@ -221,14 +227,14 @@ class _FlowStat extends StatelessWidget {
                 Text(
                   label,
                   style: AppTextStyles.caption.copyWith(
-                    color: Colors.white.withOpacity(0.6),
+                    color: Colors.white.withValues(alpha: 0.6),
                     fontSize: 11,
                   ),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
                 const SizedBox(height: 2),
-                Text(
+                AmountText(
                   value,
                   style: AppTextStyles.h3.copyWith(
                     color: valueColor,
