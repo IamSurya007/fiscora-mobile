@@ -55,6 +55,7 @@ class IsarAccountRepository implements IAccountRepository {
       )..id = newId;
       // The entered balance is what the user sees now, including any
       // transactions already recorded against this account id.
+      if (account.currentBalance != 0) col.balanceAsOf ??= DateTime.now();
       col.openingBalance ??= AccountBalances.openingForTarget(isar, col, account.currentBalance);
 
       isar.accountCollections.put(col);
@@ -92,6 +93,7 @@ class IsarAccountRepository implements IAccountRepository {
         )
           ..id = existing.id
           ..openingBalance = existing.openingBalance
+          ..balanceAsOf = existing.balanceAsOf
           ..currentBalance = existing.currentBalance;
 
         isar.accountCollections.put(col);
@@ -120,6 +122,7 @@ class IsarAccountRepository implements IAccountRepository {
         // "Set balance to X" moves the opening balance; the balance stays derived.
         existing.openingBalance = AccountBalances.openingForTarget(isar, existing, newBalance);
         existing.currentBalance = newBalance;
+        existing.balanceAsOf = DateTime.now();
         existing.dirty = true;
         existing.syncStatus = existing.serverId == null ? SyncStatus.pendingCreate.name : SyncStatus.pendingUpdate.name;
         existing.updatedAt = DateTime.now().toUtc();
@@ -168,6 +171,63 @@ class IsarAccountRepository implements IAccountRepository {
 
     SyncEngine.instance.triggerSync();
   }
+
+  @override
+  Future<void> settleImported(
+    String accountId, {
+    required DateTime at,
+    required double amount,
+    double? reportedBalance,
+  }) async {
+    final changed = await _isar.writeAsync((isar) {
+      final account = isar.accountCollections
+          .where()
+          .clientIdEqualTo(accountId)
+          .findFirst();
+      if (account == null || account.isDeleted) return false;
+
+      final asOf = account.balanceAsOf;
+      final effect = account.type == AccountType.credit_card.name ? amount : -amount;
+      final opening = account.openingBalance ?? account.currentBalance;
+      final double newOpening;
+      if (reportedBalance != null && (asOf == null || !at.isBefore(asOf))) {
+        newOpening = AccountBalances.openingForTarget(isar, account, reportedBalance, upTo: at);
+        account.balanceAsOf = at;
+      } else if (asOf != null && !at.isAfter(asOf)) {
+        newOpening = opening - effect;
+      } else if (account.toDomain().copyWith(currentBalance: _round2(account.currentBalance - effect)).isBalanceUnknown) {
+        // Adding up only the captured part of an account's history would show
+        // a large negative "balance" that never existed.
+        newOpening = opening - effect;
+      } else {
+        return false;
+      }
+
+      final moved = _round2(newOpening - opening) != 0;
+      account.openingBalance = _round2(newOpening);
+      if (moved) {
+        account
+          ..dirty = true
+          ..syncStatus = account.serverId == null ? SyncStatus.pendingCreate.name : SyncStatus.pendingUpdate.name
+          ..updatedAt = DateTime.now().toUtc();
+      }
+      isar.accountCollections.put(account);
+      AccountBalances.recomputeAll(isar);
+      if (moved) {
+        SyncEngine.enqueueLatest(
+          isar: isar,
+          entityType: 'account',
+          clientId: accountId,
+          operationType: account.serverId == null ? 'create' : 'update',
+          payload: isar.accountCollections.get(account.id)!.toSyncJson(),
+        );
+      }
+      return moved;
+    });
+    if (changed) SyncEngine.instance.triggerSync();
+  }
+
+  static double _round2(double v) => (v * 100).roundToDouble() / 100;
 
   @override
   Future<void> deleteAccount(String id) async {

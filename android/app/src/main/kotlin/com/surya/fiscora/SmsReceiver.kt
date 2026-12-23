@@ -13,7 +13,6 @@ import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.regex.Pattern
 
 class SmsReceiver : BroadcastReceiver() {
 
@@ -43,10 +42,9 @@ class SmsReceiver : BroadcastReceiver() {
                             val body = parts.joinToString("") { it.messageBody ?: "" }
                             val sentAtMs = parts.first().timestampMillis
 
+                            if (!mayBeTransaction(body)) return@forEach
                             val parsed = parseSms(body, sentAtMs, receivedAtMs)
-                            if (parsed != null) {
-                                saveAndNotifyTransaction(context, parsed, sender)
-                            }
+                            saveAndNotifyTransaction(context, parsed, sender)
                         }
                     }
                 } catch (e: Exception) {
@@ -56,29 +54,29 @@ class SmsReceiver : BroadcastReceiver() {
         }
     }
 
-    // Known bank/UPI sender headers (without the region prefix, e.g. "HDFCBK" from "VM-HDFCBK")
-    private val knownBankSenders = setOf(
-        "HDFCBK", "ICICIB", "SBIINB", "SBIPSG", "AXISBK", "KOTAKB",
-        "PAYTM", "PYTM", "GPAY", "PHONPE", "AMAZONP", "YESBNK",
-        "CENTBK", "PNBSMS", "BOIIND", "UNIONB", "CANBNK", "IDFCFB",
-        "SBIUPI", "ATMSBI", "SBICRD", "CBSSBI", "BOBTXN", "BOBSMS", "HSBCIN",
-        "FEDBNK", "RBLBNK", "AUBANK", "INDUSB", "IDBIBK", "IOBCHN", "INDBNK",
-        "UCOBNK", "KVBANK", "KARBNK", "SCBANK", "DBSBNK", "CITIBK", "ONECRD",
-        "AMEXIN", "BOBCRD", "JUPITR", "FIBANK", "MOBIKW", "BHIMUPI"
-    )
-
+    /**
+     * Banks text from a DLT header ("VM-HDFCBK", "AX-SBIINB-S"), never from a phone
+     * number. "-P" marks promotional headers. Which headers belong to a bank is decided
+     * by SmsParserService: a list here silently dropped every bank it did not know.
+     */
     private fun isLikelyTransactionalSender(sender: String): Boolean {
-        val upperSender = sender.uppercase(Locale.ROOT)
+        val s = sender.uppercase(Locale.ROOT).trim()
+        if (s.isEmpty() || s.endsWith("-P")) return false
+        return !s.matches(Regex("^\\+?\\d{4,}$"))
+    }
 
-        // Plain phone numbers (10+ digits) are never bank transactional senders
-        if (upperSender.matches(Regex("^\\+?\\d{7,}$"))) return false
-
-        // Check against known bank/UPI headers (match the code part, ignore prefix)
-        val codePart = upperSender.substringAfter("-", upperSender)
-        return (knownBankSenders.any { codePart.contains(it) })
+    /**
+     * Cheap filter for what is worth handing to the Dart parser, which has the real rules
+     * and rejects what is not a transaction. OTPs are never stored.
+     */
+    private fun mayBeTransaction(body: String): Boolean {
+        val lower = body.lowercase(Locale.ROOT)
+        if (OTP_PATTERN.containsMatchIn(lower)) return false
+        return MOVEMENT.containsMatchIn(lower) && lower.any { it.isDigit() }
     }
 
     private class ParsedTxn(
+        /** 0 when only the Dart parser can tell; no notification is shown then. */
         val amount: Double,
         val merchant: String,
         val isDebit: Boolean,
@@ -88,71 +86,37 @@ class SmsReceiver : BroadcastReceiver() {
         val receivedAtMs: Long
     )
 
-    private fun parseSms(body: String, sentAtMs: Long, receivedAtMs: Long): ParsedTxn? {
-        val cleanBody = body.lowercase(Locale.ROOT)
+    /**
+     * Quick reading of the SMS for the notification text only. What gets saved is what
+     * SmsParserService makes of the body.
+     */
+    private fun parseSms(body: String, sentAtMs: Long, receivedAtMs: Long): ParsedTxn {
+        val settled = body.lowercase(Locale.ROOT).replace(HYPOTHETICAL, " ")
+        val isNotice = NON_TRANSACTION_PHRASES.any { settled.contains(it) }
+        val debit = if (isNotice) null else detectDirection(settled)
+        val amount = if (debit == null) null else extractTransactionAmount(body)
 
-        // 1. Drop marketing, OTPs and messages about payments that did not (yet) happen.
-        //    Phrases only: single words like "free", "policy" or "https://" also appear
-        //    in genuine debit SMS ("not you? visit https://...", insurance premium debits).
-        if (NON_TRANSACTION_PHRASES.any { cleanBody.contains(it) }) return null
-        if (OTP_PATTERN.containsMatchIn(cleanBody)) return null
-
-        // 2. Require SPECIFIC transaction evidence — a masked account/card number
-        //    or a real reference/txn id — not just the bare word "account"/"card"
-        val hasMaskedAccountOrCard = Regex(
-            "(?:a/c|acc(?:t|ount)?|card)\\s*(?:no\\.?|number)?\\s*[x*]{2,}\\d{2,}",
-            RegexOption.IGNORE_CASE
-        ).containsMatchIn(cleanBody)
-
-        val hasTxnRef = Regex(
-            "(?:ref|txn|transaction)\\s*(?:no|id)?[:.]?\\s*\\w{4,}",
-            RegexOption.IGNORE_CASE
-        ).containsMatchIn(cleanBody)
-
-        val hasBalanceMention = cleanBody.contains("avl bal") ||
-                cleanBody.contains("available balance") ||
-                cleanBody.contains("bal:") ||
-                cleanBody.contains("upi")
-
-        val hasAccountEvidence = hasMaskedAccountOrCard || hasTxnRef || hasBalanceMention
-
-        val debit = detectDirection(cleanBody) ?: return null
-        if (!hasAccountEvidence) return null
-
-        val amount = extractTransactionAmount(body) ?: return null
-
-        // Extract merchant name
-        var merchant = "Unknown Merchant"
-        val merchantPatterns = arrayOf(
-            Pattern.compile(
-                "\\b(?:to|at|towards)\\s+([a-zA-Z0-9\\s\\.\\-\\*]+?)(?:\\s+on|\\s+ref|\\s+via|\\s+from|\\s+balance|\\.|\\n|$)",
-                Pattern.CASE_INSENSITIVE
-            ),
-            Pattern.compile(
-                "(?:info:?|vpa:?)\\s*([a-zA-Z0-9\\s\\.\\-\\*@]+?)(?:\\s+on|\\s+ref|\\.|\\n|$)",
-                Pattern.CASE_INSENSITIVE
-            )
+        val dateStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT).format(Date(receivedAtMs))
+        return ParsedTxn(
+            amount ?: 0.0,
+            if (amount == null) UNKNOWN_MERCHANT else findMerchant(body, debit == true),
+            debit ?: true, dateStr, body, sentAtMs, receivedAtMs
         )
+    }
 
-        for (pattern in merchantPatterns) {
-            val matcher = pattern.matcher(body)
-            if (matcher.find()) {
-                val match = matcher.group(1)?.trim() ?: ""
-                if (match.isNotEmpty() && match.length < 30) {
-                    merchant = cleanMerchantName(match)
-                    break
-                }
-            }
+    private fun findMerchant(body: String, isDebit: Boolean): String {
+        val pattern = if (isDebit) PAYEE else PAYER
+        for (m in pattern.findAll(body)) {
+            val name = m.groupValues[1].trim()
+            if (name.length !in 2..30 || NOT_A_NAME.containsMatchIn(name) || !name.any { it.isLetter() }) continue
+            return cleanMerchantName(name)
         }
-
-        val df = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT)
-        val dateStr = df.format(Date(receivedAtMs))
-
-        return ParsedTxn(amount, merchant, debit, dateStr, body, sentAtMs, receivedAtMs)
+        return UNKNOWN_MERCHANT
     }
 
     /** true = debit, false = credit, null = not a transaction. Mirrors SmsParserService.detectDirection. */
     private fun detectDirection(lower: String): Boolean? {
+        if (REVERSED.containsMatchIn(lower)) return false
         val d = STRONG_DEBIT.find(lower)
         val c = STRONG_CREDIT.find(lower)
         if (d != null && c != null) return d.range.first < c.range.first
@@ -177,25 +141,33 @@ class SmsReceiver : BroadcastReceiver() {
     }
 
     private companion object {
+        const val UNKNOWN_MERCHANT = "Unknown Merchant"
+        val MOVEMENT = Regex("\\b(?:debited|credited|deducted|debit|credit|dr\\.?|cr\\.?|sent|received|paid|spent|charged|withdrawn|withdrawal|deposited|transferred|transfer|refund|refunded|reversed|txn|payment|purchase)\\b")
+        val HYPOTHETICAL = Regex("\\b(?:will|shall|would|may|can|to) (?:be|get) (?:auto[ -]?)?(?:debited|deducted|charged|credited|reversed|refunded|paid)\\b|\\bnot (?:been )?(?:debited|deducted|credited)\\b")
+        val PAYEE = Regex("\\b(?:to|at|towards)\\s+(?:vpa\\s+)?([^\\n;,(]+?)(?=\\s+(?:on|ref|refno|via|from|using|upi|avl|bal|for)\\b|\\.(?:\\s|$)|[\\n;,(]|$)", RegexOption.IGNORE_CASE)
+        val PAYER = Regex("\\b(?:from|by)\\s+(?:vpa\\s+)?([^\\n;,(]+?)(?=\\s+(?:on|ref|refno|via|to|using|upi|avl|bal|for)\\b|\\.(?:\\s|$)|[\\n;,(]|$)", RegexOption.IGNORE_CASE)
+        val NOT_A_NAME = Regex("^(?:rs|inr|the|your|you|call|sms|block|upi)\\b|₹|\\b(?:a/c|acct|account|ac|card)\\b|https?:", RegexOption.IGNORE_CASE)
+
         val NON_TRANSACTION_PHRASES = arrayOf(
             "pre-approved", "preapproved", "pre approved", "instant loan", "apply now",
             "loan offer", "credit limit enhance", "win up to", "you have won", "claim your reward",
             "click to apply", "download the app to claim", "buy now pay later", "shop now",
             "exclusive offer", "limited period offer", "unsubscribe",
             "declined", "has failed", "transaction failed", "unsuccessful",
-            "could not be processed", "will be debited", "will be deducted", "is due on",
+            "could not be processed", "is due on", "statement is generated", "total due", "eligible for",
             "payment due", "minimum amount due", "total amount due", "has requested",
             "collect request", "is scheduled"
         )
         val OTP_PATTERN = Regex("\\b(?:otp|one[ -]time password|verification code)\\b")
 
         fun words(vararg w: String) = Regex("\\b(?:" + w.joinToString("|") { Regex.escape(it) } + ")\\b")
-        val STRONG_DEBIT = words("debited", "debit of")
-        val STRONG_CREDIT = words("credited", "credit of")
-        val CREDIT_HINTS = words("refund", "refunded", "reversed", "reversal", "cashback", "received", "deposited")
+        val REVERSED = words("reversed", "refunded", "credited back")
+        val STRONG_DEBIT = words("debited", "debit of", "debit by", "deducted")
+        val STRONG_CREDIT = words("credited", "credit of", "credit by")
+        val CREDIT_HINTS = words("refund", "refunded", "reversed", "reversal", "received", "deposited")
         val DEBIT_HINTS = words("sent", "paid", "spent", "charged", "withdrawn", "withdrawal", "purchase", "txn of", "payment of", "used at")
 
-        val AMOUNT_PATTERN = Regex("(?:rs|inr|rupees?|₹)\\.?\\s*:?\\s*([0-9][0-9,]*(?:\\.[0-9]+)?)", RegexOption.IGNORE_CASE)
+        val AMOUNT_PATTERN = Regex("(?:\\b(?:rs|inr|rupees?)|₹)\\.?\\s*:?\\s*([0-9][0-9,]*(?:\\.[0-9]+)?)", RegexOption.IGNORE_CASE)
         val BALANCE_LABEL = Regex("(?:bal(?:ance)?|limit|lmt)[^0-9]{0,12}$", RegexOption.IGNORE_CASE)
     }
 
@@ -256,8 +228,8 @@ class SmsReceiver : BroadcastReceiver() {
         // 2. Notify live MainActivity if open
         MainActivity.onLiveTransactionCaptured(txnMap)
 
-        // 3. Post notification informing user that transaction was auto-saved
-        showNotification(context, txn, sender)
+        // 3. Tell the user, when this quick reading is sure enough to quote the amount
+        if (txn.amount > 0) showNotification(context, txn, sender)
     }
 
     private fun showNotification(context: Context, txn: ParsedTxn, sender: String) {
