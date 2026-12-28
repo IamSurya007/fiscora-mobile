@@ -50,5 +50,8 @@ abstract interface class IExpenseRepository {
 
   /// Forgets the rule for [merchant]; future captures fall back to the guess.
   Future<void> deleteMerchantRule(String merchant);
-  Future<void> updateExpensesCategory(String merchant, CategorySelection selection);
+
+  /// Moves the payments at [merchant] to [selection]; only those in [ids], if
+  /// given.
+  Future<void> updateExpensesCategory(String merchant, CategorySelection selection, {Set<String>? ids});
 }

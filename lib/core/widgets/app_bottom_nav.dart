@@ -1,81 +1,72 @@
-import 'dart:ui';
 import 'package:flutter/material.dart';
-import '../constants/app_colors.dart';
 
-/// Primary navigation. Transactions are the core daily task, so they get a
-/// tab of their own (they were only reachable from Home's "See all").
-/// Budgets stay inside the Transactions screen's Overview tab.
+import '../constants/app_colors.dart';
+import '../constants/app_motion.dart';
+import '../constants/app_text_styles.dart';
+import '../constants/app_theme.dart';
+
+/// Primary navigation: a slim floating pill. Budgets live inside the
+/// Transactions screen, and Profile opens from the picture on Home.
 ///
-/// Slots: 0 Home · 1 Transactions · 2 Loans · 3 Investments · 4 Profile
+/// Slots: 0 Home · 1 Transactions · 2 Loans · 3 Investments
 class AppBottomNav extends StatelessWidget {
   final int currentIndex;
   final ValueChanged<int> onTap;
 
-  const AppBottomNav({
-    super.key,
-    required this.currentIndex,
-    required this.onTap,
-  });
+  const AppBottomNav({super.key, required this.currentIndex, required this.onTap});
+
+  static const double height = 54;
 
   static const _items = [
-    (Icons.home_rounded, 'Home'),
-    (Icons.receipt_long_rounded, 'Transactions'),
-    (Icons.handshake_rounded, 'Loans'),
-    (Icons.savings_rounded, 'Invest'),
-    (Icons.person_rounded, 'Profile'),
+    (Icons.home_outlined, 'Home'),
+    (Icons.receipt_long_outlined, 'Transactions'),
+    (Icons.handshake_outlined, 'Loans'),
+    (Icons.savings_outlined, 'Invest'),
   ];
 
   @override
   Widget build(BuildContext context) {
+    final side = MediaQuery.sizeOf(context).width < 340 ? 10.0 : 16.0;
+    // 8 above whatever the system draws at the bottom, gesture line or buttons.
+    final bottom = MediaQuery.viewPaddingOf(context).bottom + 8;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(24),
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+      padding: EdgeInsets.fromLTRB(side, 0, side, bottom),
+      child: Center(
+        heightFactor: 1,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 440),
           child: Container(
-            height: 62,
+            height: height,
             decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(24),
-              border: Border.all(color: const Color(0xFFE4E7EF), width: 0.5),
+              color: AppColors.cardSurface,
+              borderRadius: BorderRadius.circular(height / 2),
+              boxShadow: floatingShadow,
             ),
             child: LayoutBuilder(
               builder: (context, constraints) {
                 final slotWidth = constraints.maxWidth / _items.length;
                 return Stack(
                   children: [
-                    // One highlight pill that slides to the selected tab.
+                    // One highlight that slides to the selected tab.
                     AnimatedPositioned(
-                      duration: const Duration(milliseconds: 320),
-                      curve: Curves.easeOutCubic,
-                      left: currentIndex * slotWidth + 6,
-                      top: 6,
-                      width: slotWidth - 12,
-                      height: 50,
+                      key: const ValueKey('nav-highlight'),
+                      duration: motion(context, AppMotion.nav),
+                      curve: AppMotion.curve,
+                      left: currentIndex * slotWidth + 4,
+                      top: 4,
+                      bottom: 4,
+                      width: slotWidth - 8,
                       child: DecoratedBox(
                         decoration: BoxDecoration(
-                          color: const Color(0xF0F0F2F6),
-                          borderRadius: BorderRadius.circular(18),
-                          boxShadow: [
-                            BoxShadow(
-                              color: AppColors.primaryNavy.withValues(alpha: 0.06),
-                              blurRadius: 8,
-                              offset: const Offset(0, 2),
-                            ),
-                          ],
+                          color: AppColors.activeNavBg,
+                          borderRadius: BorderRadius.circular((height - 8) / 2),
                         ),
                       ),
                     ),
                     Row(
                       children: [
-                        for (var i = 0; i < _items.length; i++)
-                          _NavItem(
-                            icon: _items[i].$1,
-                            label: _items[i].$2,
-                            isActive: currentIndex == i,
-                            onTap: () => onTap(i),
-                          ),
+                        for (final (i, item) in _items.indexed)
+                          _NavItem(icon: item.$1, label: item.$2, isActive: currentIndex == i, onTap: () => onTap(i)),
                       ],
                     ),
                   ],
@@ -95,54 +86,40 @@ class _NavItem extends StatelessWidget {
   final bool isActive;
   final VoidCallback onTap;
 
-  const _NavItem({
-    required this.icon,
-    required this.label,
-    required this.isActive,
-    required this.onTap,
-  });
+  const _NavItem({required this.icon, required this.label, required this.isActive, required this.onTap});
 
   @override
-  Widget build(BuildContext context) {
-    final color = isActive ? AppColors.primaryNavy : AppColors.primaryNavy.withValues(alpha: 0.4);
-    return Expanded(
-      child: Semantics(
-        button: true,
-        selected: isActive,
-        label: label,
-        child: GestureDetector(
+  Widget build(BuildContext context) => Expanded(
+        child: Semantics(
+          button: true,
+          selected: isActive,
+          label: label,
+          excludeSemantics: true,
           onTap: onTap,
-          behavior: HitTestBehavior.opaque,
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              // The pill behind slides; icon and label just ease their colour.
-              TweenAnimationBuilder<Color?>(
-                duration: const Duration(milliseconds: 250),
-                tween: ColorTween(end: color),
-                builder: (context, c, _) => Icon(icon, size: 22, color: c),
-              ),
-              const SizedBox(height: 3),
-              AnimatedDefaultTextStyle(
-                duration: const Duration(milliseconds: 250),
-                style: TextStyle(
-                  fontFamily: 'Inter',
-                  fontSize: 11,
-                  fontWeight: isActive ? FontWeight.w700 : FontWeight.w500,
-                  color: color,
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 4),
+          child: GestureDetector(
+            onTap: onTap,
+            behavior: HitTestBehavior.opaque,
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(icon, size: 25, color: isActive ? AppColors.primaryNavy : AppColors.textSecondary),
+                const SizedBox(height: 1),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
                   child: FittedBox(
                     fit: BoxFit.scaleDown,
-                    child: Text(label, maxLines: 1, softWrap: false, textScaler: MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.1)),
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      softWrap: false,
+                      style: AppTextStyles.navLabel(selected: isActive),
+                      textScaler: MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.1),
+                    ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
-      ),
-    );
-  }
+      );
 }

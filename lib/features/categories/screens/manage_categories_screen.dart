@@ -4,6 +4,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/constants/app_colors.dart';
 import '../../../core/constants/app_spacing.dart';
 import '../../../core/constants/app_text_styles.dart';
+import '../../../core/constants/app_theme.dart';
+import '../../../core/widgets/app_controls.dart';
+import '../../../core/widgets/app_dialogs.dart';
+import '../../../core/widgets/page_parts.dart';
+import '../../../core/widgets/section_card.dart';
 import '../models/category.dart';
 import '../services/category_providers.dart';
 import '../services/category_registry.dart';
@@ -23,6 +28,7 @@ class ManageCategoriesScreen extends ConsumerStatefulWidget {
 class _ManageCategoriesScreenState extends ConsumerState<ManageCategoriesScreen> {
   CategoryKind _kind = CategoryKind.expense;
   final Set<String> _expanded = {};
+  bool _moving = false;
 
   Future<void> _toggleHidden(Category c) async {
     await ref.read(categoryRepositoryProvider).saveCategory(c.copyWith(isHidden: !c.isHidden));
@@ -36,19 +42,18 @@ class _ManageCategoriesScreenState extends ConsumerState<ManageCategoriesScreen>
 
     final choice = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Delete "${c.name}"?'),
-        content: Text(
-          c.isParent
-              ? 'Its subcategories are deleted too. Transactions in it will move to the category you choose.'
-              : 'Transactions in it will move to the category you choose.',
-        ),
+      builder: (ctx) => AppDialog(
+        title: 'Delete "${c.name}"?',
+        message: c.isParent
+              ? 'Its subcategories are deleted too. Its transactions move to $fallbackLabel, or to a category you choose.'
+              : 'Its transactions move to $fallbackLabel, or to a category you choose.',
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          TextButton(onPressed: () => Navigator.pop(ctx, 'pick'), child: const Text('Choose…')),
-          ElevatedButton(
+          OutlinedButton(autofocus: true, onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(ctx, 'pick'), child: const Text('Choose category')),
+          FilledButton(
+            style: dangerButton,
             onPressed: () => Navigator.pop(ctx, 'fallback'),
-            child: Text('Move to $fallbackLabel'),
+            child: const Text('Delete'),
           ),
         ],
       ),
@@ -58,24 +63,30 @@ class _ManageCategoriesScreenState extends ConsumerState<ManageCategoriesScreen>
     var target = fallback;
     if (choice == 'pick') {
       final picked = await showCategoryPicker(context, kind: c.kind);
-      if (picked == null) return;
-      if (picked.categoryId == c.id || picked.subcategoryId == c.id) return;
+      if (picked == null || !mounted) return;
+      if (picked.categoryId == c.id || picked.subcategoryId == c.id) {
+        showAppToast(context, 'Choose a category other than the one you are deleting.');
+        return;
+      }
       target = picked;
     }
     await ref.read(categoryRepositoryProvider).deleteCustomCategory(c.id, reassignTo: target);
   }
 
-  Future<void> _reorder(List<Category> parents, int oldIndex, int newIndex) async {
-    if (newIndex > oldIndex) newIndex -= 1;
-    final list = [...parents];
-    final moved = list.removeAt(oldIndex);
-    list.insert(newIndex, moved);
-    final repo = ref.read(categoryRepositoryProvider);
-    for (var i = 0; i < list.length; i++) {
-      final wanted = i * 100;
-      if (list[i].sortOrder != wanted) {
-        await repo.saveCategory(list[i].copyWith(sortOrder: wanted));
+  /// Moves one category to [to] in the list and saves the new order.
+  Future<void> _move(List<Category> all, int from, int to) async {
+    if (_moving || to < 0 || to >= all.length || from == to) return;
+    _moving = true;
+    try {
+      final list = [...all];
+      list.insert(to, list.removeAt(from));
+      final repo = ref.read(categoryRepositoryProvider);
+      for (var i = 0; i < list.length; i++) {
+        final wanted = i * 100;
+        if (list[i].sortOrder != wanted) await repo.saveCategory(list[i].copyWith(sortOrder: wanted));
       }
+    } finally {
+      _moving = false;
     }
   }
 
@@ -84,98 +95,46 @@ class _ManageCategoriesScreenState extends ConsumerState<ManageCategoriesScreen>
     final registry = ref.watch(categoryRegistryProvider);
     final parents = registry.parents(kind: _kind, includeHidden: true);
 
-    return Scaffold(
-      backgroundColor: AppColors.pageBackground,
-      appBar: AppBar(
-        backgroundColor: AppColors.pageBackground,
-        elevation: 0,
-        title: Text('Categories', style: AppTextStyles.h2),
-      ),
-      floatingActionButton: FloatingActionButton.extended(
-        backgroundColor: AppColors.primaryNavy,
-        foregroundColor: Colors.white,
-        onPressed: () => showEditCategorySheet(context, kind: _kind),
-        icon: const Icon(Icons.add_rounded),
-        label: const Text('New category'),
-      ),
+    return PushedPage(
+      title: 'Categories',
+      actions: [
+        TextButton(onPressed: () => showEditCategorySheet(context, kind: _kind), child: const Text('New category')),
+      ],
       body: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: AppSpacing.screenPadding),
-            child: SegmentedButton<CategoryKind>(
-              segments: const [
-                ButtonSegment(value: CategoryKind.expense, label: Text('Expense')),
-                ButtonSegment(value: CategoryKind.income, label: Text('Income')),
-                ButtonSegment(value: CategoryKind.transfer, label: Text('Transfer')),
+            child: AppSegmented<CategoryKind>(
+              options: const [
+                (CategoryKind.expense, 'Expense'),
+                (CategoryKind.income, 'Income'),
+                (CategoryKind.transfer, 'Transfer'),
               ],
-              selected: {_kind},
-              showSelectedIcon: false,
-              onSelectionChanged: (s) => setState(() => _kind = s.first),
+              selected: _kind,
+              onChanged: (k) => setState(() => _kind = k),
             ),
           ),
           Padding(
-            padding: const EdgeInsets.fromLTRB(
-              AppSpacing.screenPadding, AppSpacing.md, AppSpacing.screenPadding, AppSpacing.sm,
-            ),
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
             child: Text(
-              'Long-press and drag to reorder. Hidden categories stay on old transactions but are not offered when picking.',
+              'Hidden categories stay on old transactions but are not offered when picking.',
               style: AppTextStyles.caption,
             ),
           ),
           Expanded(
             child: ReorderableListView.builder(
-              padding: const EdgeInsets.fromLTRB(
-                AppSpacing.screenPadding, 0, AppSpacing.screenPadding, 96,
-              ),
+              padding: EdgeInsets.only(bottom: pageEnd(context)),
               itemCount: parents.length,
-              onReorder: (o, n) => _reorder(parents, o, n),
+              onReorder: (from, to) => _move(parents, from, to > from ? to - 1 : to),
+              proxyDecorator: (child, _, _) => Material(color: Colors.transparent, child: child),
               itemBuilder: (_, i) {
                 final p = parents[i];
-                final children = registry.childrenOf(p.id, includeHidden: true);
-                final open = _expanded.contains(p.id);
-                return Container(
+                return CardSlice(
                   key: ValueKey(p.id),
-                  margin: const EdgeInsets.only(bottom: AppSpacing.sm),
-                  decoration: BoxDecoration(
-                    color: AppColors.cardSurface,
-                    borderRadius: BorderRadius.circular(AppSpacing.cardRadius),
-                    border: Border.all(color: AppColors.borderLight),
-                  ),
-                  child: Column(
-                    children: [
-                      _CategoryRow(
-                        category: p,
-                        subtitle: '${children.where((c) => !c.isHidden).length} subcategories',
-                        trailing: IconButton(
-                          icon: Icon(open ? Icons.expand_less_rounded : Icons.expand_more_rounded),
-                          onPressed: () => setState(() => open ? _expanded.remove(p.id) : _expanded.add(p.id)),
-                        ),
-                        onEdit: () => showEditCategorySheet(context, existing: p),
-                        onToggleHidden: () => _toggleHidden(p),
-                        onDelete: p.isSystem ? null : () => _delete(registry, p),
-                      ),
-                      if (open) ...[
-                        const Divider(height: 1, color: AppColors.borderLight),
-                        for (final c in children)
-                          _CategoryRow(
-                            category: c,
-                            indent: true,
-                            onEdit: () => showEditCategorySheet(context, existing: c, parent: p),
-                            onToggleHidden: () => _toggleHidden(c),
-                            onDelete: c.isSystem ? null : () => _delete(registry, c),
-                          ),
-                        ListTile(
-                          contentPadding: const EdgeInsets.only(left: 72, right: 16),
-                          leading: const Icon(Icons.add_rounded, color: AppColors.accent),
-                          title: Text(
-                            'Add subcategory',
-                            style: AppTextStyles.label.copyWith(color: AppColors.accent),
-                          ),
-                          onTap: () => showEditCategorySheet(context, parent: p),
-                        ),
-                      ],
-                    ],
-                  ),
+                  first: i == 0,
+                  last: i == parents.length - 1,
+                  child: _parent(registry, parents, i, p),
                 );
               },
             ),
@@ -184,68 +143,87 @@ class _ManageCategoriesScreenState extends ConsumerState<ManageCategoriesScreen>
       ),
     );
   }
-}
 
-class _CategoryRow extends StatelessWidget {
-  final Category category;
-  final String? subtitle;
-  final bool indent;
-  final Widget? trailing;
-  final VoidCallback onEdit;
-  final VoidCallback onToggleHidden;
-  final VoidCallback? onDelete;
-
-  const _CategoryRow({
-    required this.category,
-    required this.onEdit,
-    required this.onToggleHidden,
-    this.onDelete,
-    this.subtitle,
-    this.indent = false,
-    this.trailing,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return ListTile(
-      contentPadding: EdgeInsets.only(left: indent ? 32 : 12, right: 4),
-      leading: Opacity(
-        opacity: category.isHidden ? 0.4 : 1,
-        child: CategoryIcon(category: category, size: indent ? 34 : 40),
-      ),
-      title: Text(
-        category.name,
-        style: AppTextStyles.h3.copyWith(
-          color: category.isHidden ? AppColors.mutedText : AppColors.primaryNavy,
-          decoration: category.isHidden ? TextDecoration.lineThrough : null,
-        ),
-      ),
-      subtitle: subtitle == null && category.isSystem
-          ? null
-          : Text(
-              [if (subtitle != null) subtitle!, if (!category.isSystem) 'Custom'].join(' · '),
-              style: AppTextStyles.caption,
+  Widget _parent(CategoryRegistry registry, List<Category> parents, int i, Category p) {
+    final children = registry.childrenOf(p.id, includeHidden: true);
+    final open = _expanded.contains(p.id);
+    final count = children.where((c) => !c.isHidden).length;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _row(
+          p,
+          caption: '$count subcategor${count == 1 ? 'y' : 'ies'}',
+          onEdit: () => showEditCategorySheet(context, existing: p),
+          onDelete: p.isSystem ? null : () => _delete(registry, p),
+          moves: [
+            if (i > 0) (label: 'Move up', onTap: () => _move(parents, i, i - 1), danger: false),
+            if (i < parents.length - 1) (label: 'Move down', onTap: () => _move(parents, i, i + 1), danger: false),
+          ],
+          arrow: Semantics(
+            expanded: open,
+            child: IconButton(
+              tooltip: open ? 'Hide subcategories of ${p.name}' : 'Show subcategories of ${p.name}',
+              icon: Icon(open ? Icons.expand_less_outlined : Icons.expand_more_outlined, color: AppColors.textSecondary),
+              onPressed: () => setState(() => open ? _expanded.remove(p.id) : _expanded.add(p.id)),
             ),
-      onTap: onEdit,
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          PopupMenuButton<String>(
-            icon: const Icon(Icons.more_vert_rounded, color: AppColors.mutedText),
-            onSelected: (v) {
-              if (v == 'edit') onEdit();
-              if (v == 'hide') onToggleHidden();
-              if (v == 'delete') onDelete?.call();
-            },
-            itemBuilder: (_) => [
-              const PopupMenuItem(value: 'edit', child: Text('Edit')),
-              PopupMenuItem(value: 'hide', child: Text(category.isHidden ? 'Show' : 'Hide')),
-              if (onDelete != null) const PopupMenuItem(value: 'delete', child: Text('Delete')),
-            ],
           ),
-          if (trailing != null) trailing!,
+        ),
+        if (open) ...[
+          for (final c in children) ...[
+            const RowDivider(),
+            Padding(
+              padding: const EdgeInsets.only(left: 24),
+              child: _row(
+                c,
+                onEdit: () => showEditCategorySheet(context, existing: c, parent: p),
+                onDelete: c.isSystem ? null : () => _delete(registry, c),
+              ),
+            ),
+          ],
+          Padding(
+            padding: const EdgeInsets.fromLTRB(28, 0, 16, 4),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                onPressed: () => showEditCategorySheet(context, parent: p),
+                child: const Text('Add subcategory'),
+              ),
+            ),
+          ),
         ],
-      ),
+      ],
     );
   }
+
+  Widget _row(
+    Category c, {
+    String? caption,
+    required VoidCallback onEdit,
+    VoidCallback? onDelete,
+    List<MenuAction> moves = const [],
+    Widget? arrow,
+  }) =>
+      AppRow(
+        leading: ExcludeSemantics(child: Opacity(opacity: c.isHidden ? 0.4 : 1, child: CategoryIcon(category: c))),
+        title: c.name,
+        titleStyle: c.isHidden ? AppTextStyles.h3.copyWith(color: AppColors.textSecondary) : null,
+        caption: [if (c.isHidden) 'Hidden', if (caption != null) caption, if (!c.isSystem) 'Custom'].join(', '),
+        onTap: onEdit,
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            RowMenu(
+              tooltip: 'Options for ${c.name}',
+              actions: [
+                (label: 'Edit', onTap: onEdit, danger: false),
+                (label: c.isHidden ? 'Show' : 'Hide', onTap: () => _toggleHidden(c), danger: false),
+                ...moves,
+                if (onDelete != null) (label: 'Delete', onTap: onDelete, danger: true),
+              ],
+            ),
+            if (arrow != null) arrow,
+          ],
+        ),
+      );
 }

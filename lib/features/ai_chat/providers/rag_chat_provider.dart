@@ -151,7 +151,7 @@ class RagChatNotifier extends StateNotifier<RagChatState> {
     } catch (e) {
       final errorMessage = e is RagApiException
           ? e.message
-          : 'Failed to connect to Fiscora AI. Please try again.';
+          : "Couldn't get an answer. Try again.";
 
       final updatedList = state.messages.map((msg) {
         if (msg.id == aiMsgId) {
@@ -197,7 +197,7 @@ class RagChatNotifier extends StateNotifier<RagChatState> {
       if (state.conversationId != conversationId) return;
       state = state.copyWith(
         isLoadingConversation: false,
-        loadError: e is RagApiException ? e.message : 'Could not load this conversation.',
+        loadError: e is RagApiException ? e.message : "Couldn't load this chat.",
       );
     }
   }
@@ -254,7 +254,7 @@ class ChatHistoryNotifier extends StateNotifier<ChatHistoryState> {
     } catch (e) {
       state = ChatHistoryState(
         items: state.items,
-        error: e is RagApiException ? e.message : 'Could not load chat history.',
+        error: e is RagApiException ? e.message : "Couldn't load your chats.",
       );
     }
   }
@@ -292,7 +292,7 @@ class ChatHistoryNotifier extends StateNotifier<ChatHistoryState> {
       state = ChatHistoryState(
         items: before,
         nextCursor: state.nextCursor,
-        error: e is RagApiException ? e.message : 'Could not delete the conversation.',
+        error: e is RagApiException ? e.message : "Couldn't delete the chat.",
       );
     }
   }
@@ -312,7 +312,7 @@ class ChatHistoryNotifier extends StateNotifier<ChatHistoryState> {
       state = ChatHistoryState(
         items: before,
         nextCursor: state.nextCursor,
-        error: e is RagApiException ? e.message : 'Could not rename the conversation.',
+        error: e is RagApiException ? e.message : "Couldn't rename the chat.",
       );
     }
   }

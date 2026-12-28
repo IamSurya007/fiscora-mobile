@@ -24,7 +24,9 @@ import 'package:fiscora/core/sync/isar_database.dart';
 import 'package:fiscora/core/sync/outbox_operation.dart';
 import 'package:fiscora/core/sync/sync_api_client.dart';
 import 'package:fiscora/core/sync/sync_metadata.dart';
+import 'package:fiscora/core/sync/sync_overview.dart';
 import 'package:fiscora/core/sync/sync_state.dart';
+import 'package:fiscora/core/utils/dates.dart';
 import '../services/account_balances.dart';
 
 /// How a failed push should be handled.
@@ -95,6 +97,12 @@ class SyncEngine {
 
   bool _wasOffline = false;
 
+  /// Whether the last cycle ran to its end.
+  bool _lastSyncFailed = false;
+
+  /// Fires when [_isSyncing], [_wasOffline] or [_lastSyncFailed] changes.
+  final _statusChanged = StreamController<void>.broadcast();
+
   void _startListeningToConnectivity() {
     Connectivity().onConnectivityChanged.listen((results) {
       // connectivity_plus v6 onConnectivityChanged returns a List<ConnectivityResult>
@@ -102,9 +110,11 @@ class SyncEngine {
       final hasConnection = results.any((result) => result != ConnectivityResult.none);
       if (hasConnection && _wasOffline) {
         _wasOffline = false;
+        _statusChanged.add(null);
         triggerSync(immediate: false);
-      } else if (!hasConnection) {
+      } else if (!hasConnection && !_wasOffline) {
         _wasOffline = true;
+        _statusChanged.add(null);
       }
     });
   }
@@ -147,24 +157,52 @@ class SyncEngine {
     if (_currentSync != null) {
       await _currentSync!.future;
     }
+    // Someone asked for it: changes waiting out a pause after a failure go now.
+    if (!_suspended) _endRetryPauses();
     return _runExclusive(forcePull: true);
   }
 
-  /// Local changes not yet accepted by the server.
-  Future<int> pendingOutboxCount() async {
-    return IsarDatabase.instance.isar.outboxOperations.where().count();
+  void _endRetryPauses() {
+    final now = DateTime.now().toUtc();
+    IsarDatabase.instance.isar.write((isar) {
+      final paused = isar.outboxOperations
+          .where()
+          .outboxStatusEqualTo(OutboxStatus.failed.name)
+          .and()
+          .nextRetryAtGreaterThan(now)
+          .findAll();
+      for (final op in paused) {
+        isar.outboxOperations.put(op..nextRetryAt = now.subtract(const Duration(seconds: 1)));
+      }
+    });
   }
+
+  /// Records with something only this phone has: changes the server has not
+  /// accepted, and conflicts the user has not decided.
+  Future<int> pendingOutboxCount() async {
+    final isar = IsarDatabase.instance.isar;
+    return {
+      for (final o in isar.outboxOperations.where().findAll()) '${o.entityType}:${o.clientId}',
+      for (final c in isar.conflictRecords.where().findAll()) '${c.entityType}:${c.clientId}',
+    }.length;
+  }
+
+  /// Whether a delete made here has not reached the server.
+  bool get hasWaitingDeletes => IsarDatabase.instance.isar.outboxOperations
+      .where()
+      .findAll()
+      .any((o) => o.operationType == 'delete');
 
   /// Changes the server refused or that failed too often: shown on the sync
   /// screen, with the reason, until the user retries or discards them.
   Stream<List<OutboxOperation>> watchStuckOperations() {
     return IsarDatabase.instance.isar.outboxOperations
         .where()
-        .outboxStatusEqualTo(OutboxStatus.rejected.name)
-        .or()
-        .outboxStatusEqualTo(OutboxStatus.dead.name)
         .sortByCreatedAt()
-        .watch(fireImmediately: true);
+        .watch(fireImmediately: true)
+        // Not part of the query: that is not told when a change stops being
+        // stuck, so a retried one would stay on the screen.
+        .map((ops) => [for (final o in ops) if (o.isStuck) o]);
   }
 
   /// Number of records needing the user: not-synced changes plus conflicts.
@@ -192,6 +230,56 @@ class SyncEngine {
     return controller.stream;
   }
 
+  /// Where syncing stands, for the status card on Profile.
+  Stream<SyncOverview> watchOverview() {
+    final isar = IsarDatabase.instance.isar;
+    final controller = StreamController<SyncOverview>();
+    final subs = <StreamSubscription>[];
+    String record(OutboxOperation o) => '${o.entityType}:${o.clientId}';
+    void emit() {
+      final ops = isar.outboxOperations.where().findAll();
+      final stuck = {for (final o in ops) if (o.isStuck) record(o)};
+      final waiting = {for (final o in ops) if (!o.isStuck) record(o)}.difference(stuck);
+      final states = {for (final s in isar.syncStates.where().findAll()) s.entityType: s.lastPulledAt};
+      DateTime? oldest;
+      var complete = true;
+      for (final type in _pullOrder) {
+        final at = states[type];
+        if (at == null) {
+          complete = false;
+        } else if (oldest == null || at.isBefore(oldest)) {
+          oldest = at;
+        }
+      }
+      controller.add(SyncOverview(
+        needsYou: stuck.length + isar.conflictRecords.where().count(),
+        waiting: waiting.length,
+        offline: _wasOffline,
+        syncing: _isSyncing,
+        failed: _lastSyncFailed || ops.any((o) => o.outboxStatus == OutboxStatus.failed.name),
+        lastCheckedAt: complete ? oldest : null,
+      ));
+    }
+
+    controller.onListen = () {
+      emit();
+      for (final changes in <Stream<void>>[
+        isar.outboxOperations.where().watch(),
+        isar.conflictRecords.where().watch(),
+        isar.syncStates.where().watch(),
+        _statusChanged.stream,
+      ]) {
+        subs.add(changes.listen((_) => emit()));
+      }
+    };
+    controller.onCancel = () async {
+      for (final sub in subs) {
+        await sub.cancel();
+      }
+    };
+    return controller.stream;
+  }
+
   /// Queues a rejected or dead change again, with the record as it is now
   /// (the user may have fixed it since). Call [triggerSync] to push it.
   Future<void> retryStuckOperation(int opId) async {
@@ -201,7 +289,7 @@ class SyncEngine {
       if (op == null || !op.isStuck) return;
       final row = _findRow(isar, op.entityType, op.clientId);
       if (row != null && op.operationType != 'delete') {
-        op.payloadJson = jsonEncode(_syncJsonOf(row));
+        op.payloadJson = _payloadWith(op.entityType, _syncJsonOf(row), const {}, [op.payloadJson]);
       }
       op
         ..outboxStatus = OutboxStatus.queued.name
@@ -285,6 +373,8 @@ class SyncEngine {
     final running = _currentSync;
     _currentSync = null;
     _isSyncing = false;
+    // The next person to sign in starts clean.
+    _lastSyncFailed = false;
     if (running != null) await running.future;
   }
 
@@ -296,7 +386,9 @@ class SyncEngine {
     final completer = Completer<bool>();
     _currentSync = completer;
     _isSyncing = true;
+    _statusChanged.add(null);
     var ok = true;
+    var cancelled = false;
     try {
       ok = await runZoned(
         () => runSyncCycle(forcePull: forcePull),
@@ -304,6 +396,7 @@ class SyncEngine {
       );
     } on _SyncCancelled {
       ok = false;
+      cancelled = true;
     } catch (e) {
       debugPrint('SyncEngine: Error in sync cycle: $e');
       ok = false;
@@ -312,6 +405,8 @@ class SyncEngine {
       if (identical(_currentSync, completer)) {
         _isSyncing = false;
         _currentSync = null;
+        if (!cancelled) _lastSyncFailed = !ok;
+        _statusChanged.add(null);
         if (_runAgain) {
           _runAgain = false;
           triggerSync();
@@ -329,6 +424,7 @@ class SyncEngine {
     int maxCycles = 5;
     int cycles = 0;
     var allPullsOk = true;
+    if (!await _fetchUnknownFields()) return false;
 
     while (hasPendingWork && cycles < maxCycles) {
       cycles++;
@@ -349,62 +445,215 @@ class SyncEngine {
     return allPullsOk;
   }
 
-  // Transactionally enqueues an operation to the outbox queue
+  /// Fields older versions of the app did not keep. Empty in a record they
+  /// left behind means "not known here", not "none".
+  static const _maybeUnknown = {
+    'account': ['institution', 'statementDay', 'dueDay'],
+    'expense': ['transferAccountId'],
+  };
+
+  /// In a queued payload: the fields the user emptied. Never sent.
+  static const _clearedKey = '_cleared';
+
+  static bool _isBlank(Object? v) => v == null || v == '';
+
+  /// The fields among [_maybeUnknown] that a change from [before] to [after]
+  /// empties. For [enqueue], so the empty value is sent.
+  static Set<String> clearedBy(String entityType, Map<String, dynamic> before, Map<String, dynamic> after) => {
+        for (final k in _maybeUnknown[entityType] ?? const <String>[])
+          if (!_isBlank(before[k]) && _isBlank(after[k])) k,
+      };
+
+  /// For a version the user chose with its empty fields in view.
+  static Set<String> allCleared(String entityType) => {...?_maybeUnknown[entityType]};
+
+  /// Every empty field of [payload] that may be unknown rather than none.
+  /// Only a transfer can have an account it went to; elsewhere empty is right.
+  static List<String> _unknownIn(String entityType, Map<String, dynamic> payload) => [
+        for (final k in _maybeUnknown[entityType] ?? const <String>[])
+          if (_isBlank(payload[k]) &&
+              !((payload[_clearedKey] as List?)?.contains(k) ?? false) &&
+              (k != 'transferAccountId' || payload['categoryId'] == 'transfers'))
+            k,
+      ];
+
+  /// What goes to the server for a queued change: without the fields this
+  /// phone doesn't know, which the server then leaves alone.
+  static Map<String, dynamic> _wirePayload(OutboxOperation op) {
+    final payload = Map<String, dynamic>.from(jsonDecode(op.payloadJson) as Map);
+    _unknownIn(op.entityType, payload).forEach(payload.remove);
+    return payload..remove(_clearedKey);
+  }
+
+  /// [payload] with the fields emptied by it or by [earlier] payloads of the
+  /// same waiting change, unless they were filled in again.
+  static String _payloadWith(String entityType, Map<String, dynamic> payload, Set<String> cleared,
+      [Iterable<String> earlier = const []]) {
+    final all = {
+      ...cleared,
+      for (final e in earlier) ...((jsonDecode(e) as Map)[_clearedKey] as List? ?? const []).cast<String>(),
+    };
+    final still = [for (final k in _maybeUnknown[entityType] ?? const <String>[]) if (all.contains(k) && _isBlank(payload[k])) k];
+    return jsonEncode({...payload, if (still.isNotEmpty) _clearedKey: still});
+  }
+
+  /// Marks, among the pull states, that [_fetchUnknownFields] was done.
+  static const _fetchedMark = 'unknown_fields_1';
+
+  /// Once, before the first upload after an upgrade: fetches accounts and
+  /// transactions and fills in what an older version did not keep. A server
+  /// that reads a missing field as "empty" would otherwise lose it. False if
+  /// it could not be finished; then nothing may be uploaded yet.
+  Future<bool> _fetchUnknownFields() async {
+    final isar = IsarDatabase.instance.isar;
+    if (isar.syncStates.where().entityTypeEqualTo(_fetchedMark).findFirst() != null) return true;
+    final known = {
+      'account': isar.accountCollections.where().findAll().any((r) => r.serverId != null),
+      'expense': isar.expenseCollections.where().findAll().any((r) => r.serverId != null),
+    };
+    try {
+      for (final type in known.keys.where((t) => known[t]!)) {
+        String? cursor;
+        for (var page = 0; page < _maxPagesPerPull; page++) {
+          _checkSession();
+          final result = await _apiClient.pull(type, cursor, limit: _pageSize);
+          _checkSession();
+          final records = (result['records'] as List? ?? const []).whereType<Map>().toList();
+          isar.write((isar) {
+            for (final r in records) {
+              try {
+                _fillUnknown(isar, type, Map<String, dynamic>.from(r));
+              } catch (e) {
+                debugPrint('SyncEngine: skipped $type record ${r['clientId']}: $e');
+              }
+            }
+          });
+          final received = records.length + (result['tombstones'] as List? ?? const []).length;
+          final next = result['nextCursor'] as String?;
+          if (!(result['hasMore'] as bool? ?? received >= _pageSize) || received == 0 || next == cursor) break;
+          cursor = next;
+        }
+      }
+    } on _SyncCancelled {
+      rethrow;
+    } catch (e) {
+      debugPrint('SyncEngine: could not fetch what an older version left out: $e');
+      return false;
+    }
+    isar.write((isar) => isar.syncStates.put(SyncState()
+      ..id = isar.syncStates.autoIncrement()
+      ..entityType = _fetchedMark
+      ..lastPulledAt = DateTime.now().toUtc()));
+    return true;
+  }
+
+  void _fillUnknown(Isar isar, String entityType, Map<String, dynamic> remote) {
+    final row = _findRow(isar, entityType, remote['clientId'] as String? ?? '');
+    if (row == null || row.isDeleted || remote['isDeleted'] == true) return;
+    final server = Map<String, dynamic>.from(remote['payload'] as Map);
+    final ops = [
+      for (final o in isar.outboxOperations.where().clientIdEqualTo(row.clientId).findAll())
+        if (o.entityType == entityType && o.operationType != 'delete') o,
+    ];
+    final waiting = {for (final o in ops) o: Map<String, dynamic>.from(jsonDecode(o.payloadJson) as Map)};
+    // Emptied here since the upgrade: that is known.
+    final cleared = {for (final p in waiting.values) ...(p[_clearedKey] as List? ?? const []).cast<String>()};
+    final local = {..._syncJsonOf(row), _clearedKey: cleared.toList()};
+    final found = {
+      for (final k in _unknownIn(entityType, local))
+        if (!_isBlank(server[k])) k: server[k],
+    };
+    if (found.isEmpty) return;
+    switch (row) {
+      case AccountCollection r:
+        r
+          ..institution = found['institution'] as String? ?? r.institution
+          ..statementDay = (found['statementDay'] as num?)?.toInt() ?? r.statementDay
+          ..dueDay = (found['dueDay'] as num?)?.toInt() ?? r.dueDay;
+      case ExpenseCollection r:
+        r.transferAccountId = found['transferAccountId'] as String? ?? r.transferAccountId;
+    }
+    _putRow(isar, row);
+    for (final MapEntry(key: op, value: payload) in waiting.entries) {
+      for (final k in _unknownIn(entityType, payload)) {
+        if (found.containsKey(k)) payload[k] = found[k];
+      }
+      isar.outboxOperations.put(op..payloadJson = jsonEncode(payload));
+    }
+  }
+
+  static final _never = DateTime.fromMillisecondsSinceEpoch(0).toUtc();
+
+  /// Whether the server may already have this change: it was sent, whatever
+  /// came back. Such a change is sent again exactly as it was, so the server
+  /// can recognise it; a later edit waits behind it.
+  static bool _wasSent(OutboxOperation op) =>
+      op.outboxStatus == OutboxStatus.inFlight.name || op.lastAttemptAt.isAfter(_never);
+
+  /// Changes to one record that are still to be sent, oldest first.
+  static List<OutboxOperation> _waitingOps(Isar isar, String entityType, String clientId) => [
+        for (final o in isar.outboxOperations.where().clientIdEqualTo(clientId).findAll())
+          if (o.entityType == entityType && !o.isStuck) o,
+      ]..sort((a, b) => a.id.compareTo(b.id));
+
+  /// Queues a change to a record, inside the Isar write that makes it.
+  ///
+  /// A record has one waiting change, holding its latest data. The server
+  /// takes a second CREATE for a replay and drops it, and answers "conflict"
+  /// to a second UPDATE made from the same version. Only a change that was
+  /// already sent, or a delete, is left as it is.
   static void enqueue({
     required Isar isar,
     required String entityType,
     required String clientId,
     required String operationType,
     required Map<String, dynamic> payload,
+    Set<String> cleared = const {},
   }) {
-    final newId = isar.outboxOperations.autoIncrement();
-    final op = OutboxOperation(
-      id: newId,
+    final last = _waitingOps(isar, entityType, clientId).lastOrNull;
+    if (last != null && !_wasSent(last)) {
+      if (operationType == 'delete' && last.operationType == 'update') {
+        isar.outboxOperations.delete(last.id);
+      } else if (operationType != 'delete' && last.operationType != 'delete') {
+        isar.outboxOperations.put(last..payloadJson = _payloadWith(entityType, payload, cleared, [last.payloadJson]));
+        return;
+      }
+    }
+
+    isar.outboxOperations.put(OutboxOperation(
+      id: isar.outboxOperations.autoIncrement(),
       entityType: entityType,
       clientId: clientId,
       operationType: operationType,
-      payloadJson: jsonEncode(payload),
+      payloadJson: _payloadWith(entityType, payload, cleared),
       createdAt: DateTime.now().toUtc(),
       attemptCount: 0,
-      lastAttemptAt: DateTime.fromMillisecondsSinceEpoch(0).toUtc(),
+      lastAttemptAt: _never,
       nextRetryAt: DateTime.now().toUtc(),
       outboxStatus: OutboxStatus.queued.name,
-    );
-
-    isar.outboxOperations.put(op);
+    ));
   }
 
-  /// Like [enqueue], but replaces the payload of a change to the same record
-  /// that is still waiting, so importing 300 SMS does not queue 300 account
-  /// updates.
-  static void enqueueLatest({
-    required Isar isar,
-    required String entityType,
-    required String clientId,
-    required String operationType,
-    required Map<String, dynamic> payload,
-  }) {
-    final waiting = isar.outboxOperations
-        .where()
-        .clientIdEqualTo(clientId)
-        .findAll()
-        .where((o) =>
-            o.entityType == entityType &&
-            o.outboxStatus == OutboxStatus.queued.name &&
-            o.operationType != 'delete')
-        .lastOrNull;
-    if (waiting != null) {
-      waiting.payloadJson = jsonEncode(payload);
-      isar.outboxOperations.put(waiting);
-      return;
+  /// The next change to send for a record, or null. Folds the separate edits
+  /// that earlier versions of the app queued into one. Call inside an Isar
+  /// write.
+  static OutboxOperation? _nextOp(Isar isar, String entityType, String clientId) {
+    final ops = _waitingOps(isar, entityType, clientId);
+    if (ops.isEmpty || _wasSent(ops.first) || ops.first.operationType == 'delete') return ops.firstOrNull;
+    final edits = ops.takeWhile((o) => o.operationType != 'delete').toList();
+    if (edits.length == 1) return edits.single;
+    // Some of these may have been sent before the app was closed. An UPDATE
+    // adds a record the server doesn't have, and asks the user where a CREATE
+    // would quietly lose to a newer copy.
+    final op = edits.first
+      ..operationType = 'update'
+      ..payloadJson = _payloadWith(
+          entityType, jsonDecode(edits.last.payloadJson), const {}, [for (final o in edits) o.payloadJson]);
+    isar.outboxOperations.put(op);
+    for (final o in edits.skip(1)) {
+      isar.outboxOperations.delete(o.id);
     }
-    enqueue(
-      isar: isar,
-      entityType: entityType,
-      clientId: clientId,
-      operationType: operationType,
-      payload: payload,
-    );
+    return op;
   }
 
   /// Backoff before retry number [attemptCount]: 2s doubling, capped at 5 min
@@ -436,6 +685,8 @@ class SyncEngine {
     isar.write((isar) {
       for (final op in orphaned) {
         op.outboxStatus = OutboxStatus.queued.name;
+        // Earlier versions did not note when they sent it.
+        if (!_wasSent(op)) op.lastAttemptAt = DateTime.now().toUtc();
         isar.outboxOperations.put(op);
       }
     });
@@ -463,27 +714,52 @@ class SyncEngine {
 
     if (ops.isEmpty) return 0;
 
-    // Group operations by entity type to batch them
-    final groupedOps = <String, List<OutboxOperation>>{};
+    // The records with something to send, by entity type
+    final records = <String, Set<String>>{};
     for (final op in ops) {
-      groupedOps.putIfAbsent(op.entityType, () => []).add(op);
+      records.putIfAbsent(op.entityType, () => {}).add(op.clientId);
     }
 
     int processedCount = 0;
-    final entries = groupedOps.entries.toList();
-    for (var i = 0; i < entries.length; i++) {
-      final outcome = await _pushChunk(entries[i].key, entries[i].value);
-      processedCount += outcome.processed;
-      if (outcome.networkError) {
-        // The server is unreachable: the other entity types would only wait
-        // out the same timeout. They stay queued for the next cycle.
-        debugPrint('SyncEngine: server unreachable, stopping the push');
-        _lastPushHitNetworkError = true;
-        break;
+    // Accounts first: transactions refer to them, and a long queue of
+    // transactions must not hold back a balance the user just set.
+    final types = records.keys.toList()
+      ..sort((a, b) => _pullOrder.indexOf(a).compareTo(_pullOrder.indexOf(b)));
+    for (final type in types) {
+      final queue = records[type]!.toList();
+      while (queue.isNotEmpty) {
+        final ids = queue.take(pushBatchSize).toList();
+        queue.removeRange(0, ids.length);
+        _checkSession();
+        // Read just before sending: a change made while an earlier batch was
+        // on its way must not be replaced by an old copy of the queue.
+        final batch = isar.write((isar) => [for (final id in ids) ?_nextOp(isar, type, id)]);
+        if (batch.isEmpty) continue;
+        final outcome = await _pushChunk(type, batch);
+        processedCount += outcome.processed;
+        if (outcome.networkError) {
+          // The server is unreachable: the rest would only wait out the same
+          // timeout. They stay queued for the next cycle.
+          debugPrint('SyncEngine: server unreachable, stopping the push');
+          _lastPushHitNetworkError = true;
+          return processedCount;
+        }
+        // One change per record at a time: the next one builds on the version
+        // this one was given. A failed one is tried again after its pause.
+        for (final op in batch) {
+          final waiting = _waitingOps(isar, type, op.clientId);
+          if (waiting.isNotEmpty && waiting.first.id != op.id) queue.add(op.clientId);
+        }
       }
     }
     return processedCount;
   }
+
+  /// The server handles a batch one change at a time. Sending the whole queue
+  /// at once outlasted the timeout, and the same oversized request was then
+  /// retried forever. Small batches are each saved as they succeed.
+  @visibleForTesting
+  static const pushBatchSize = 20;
 
   /// Pushes [batch] for one entity type. A 4xx answer (other than 408/429 and
   /// auth errors) means the server refuses something in the batch: the batch
@@ -497,6 +773,7 @@ class SyncEngine {
     isar.write((isar) {
       for (final op in batch) {
         op.outboxStatus = OutboxStatus.inFlight.name;
+        op.lastAttemptAt = DateTime.now().toUtc();
         isar.outboxOperations.put(op);
       }
     });
@@ -504,13 +781,14 @@ class SyncEngine {
     // Prepare API batch payload
     final pushPayloads = <Map<String, dynamic>>[];
     for (final op in batch) {
-      // Fetch local version from collection to send to the server
-      final version = _getLocalVersion(entityType, op.clientId);
+      final row = _findRow(isar, entityType, op.clientId);
+      // The server has it by now: this is a change to it, not a new record.
+      if (op.operationType == 'create' && row?.serverId != null) op.operationType = 'update';
       pushPayloads.add({
         'clientId': op.clientId,
         'operationType': op.operationType.toUpperCase(), // CREATE, UPDATE, DELETE
-        'payload': op.operationType == 'delete' ? {} : jsonDecode(op.payloadJson),
-        'clientVersion': version,
+        'payload': op.operationType == 'delete' ? {} : _wirePayload(op),
+        'clientVersion': row?.version ?? 1,
       });
     }
 
@@ -556,7 +834,7 @@ class SyncEngine {
       final byPosition = results.length == batch.length;
       for (int i = 0; i < batch.length; i++) {
         final op = batch[i];
-        final result = byPosition && results[i]['clientId'] == op.clientId
+        var result = byPosition && results[i]['clientId'] == op.clientId
             ? results[i]
             : results.firstWhere(
                 (r) => r['clientId'] == op.clientId,
@@ -567,6 +845,14 @@ class SyncEngine {
           // Operation missing from result, retry later
           _retryOp(isar, op, 'Missing from the server response', countsTowardCap: true);
           continue;
+        }
+
+        // The answer to an earlier try got lost: the server already has this.
+        if (result['status'] == 'conflict' && sameContent(_wirePayload(op), result['remotePayload'])) {
+          // Its copy may hold more: fields this phone doesn't know or send.
+          final theirs = Map<String, dynamic>.from(result['remotePayload'] as Map);
+          result = {...result, 'status': 'applied', 'serverPayload': theirs};
+          _fillUnknown(isar, entityType, {'clientId': op.clientId, 'payload': theirs});
         }
 
         final status = result['status'] as String? ?? 'rejected';
@@ -618,13 +904,23 @@ class SyncEngine {
             isar.outboxOperations.delete(stale.id);
           }
           final laterOpQueued = others.any((o) => !o.isStuck);
+          // The first try was added and then changed elsewhere: the waiting
+          // edit was not made from that version, so the server must compare.
+          final changedElsewhere = laterOpQueued &&
+              result['serverPayload'] is Map &&
+              !sameContent(_wirePayload(op), result['serverPayload']);
+
+          // Changed elsewhere too, in fields this phone did not send: stay one
+          // version behind, so the next pull brings them.
+          final base = _findRow(isar, entityType, op.clientId)?.version ?? serverVersion;
+          final missedOne = !laterOpQueued && op.operationType == 'update' && serverVersion > base + 1;
 
           // Apply server versioning to local record
           _updateLocalMetadata(
             entityType,
             op.clientId,
             serverId: serverId,
-            serverVersion: serverVersion,
+            serverVersion: changedElsewhere ? 1 : (missedOne ? serverVersion - 1 : serverVersion),
             serverUpdatedAt: DateTime.parse(serverUpdatedAtStr),
             keepDirty: laterOpQueued,
           );
@@ -647,6 +943,17 @@ class SyncEngine {
           isar.outboxOperations.delete(op.id);
           processedCount++;
         } else if (status == 'conflict') {
+          final later = _waitingOps(isar, entityType, op.clientId).where((o) => o.id != op.id).toList();
+          // Deleted here since: the delete that waits settles it.
+          if (later.any((o) => o.operationType == 'delete')) {
+            isar.outboxOperations.delete(op.id);
+            processedCount++;
+            continue;
+          }
+          // The conflict holds the record as it is now, later edits included.
+          for (final o in later) {
+            isar.outboxOperations.delete(o.id);
+          }
           // Flag conflict state locally
           // Keep the server's identity with the conflict so "Keep mine" can
           // push on top of the current server version, and "Keep server"
@@ -672,6 +979,30 @@ class SyncEngine {
       }
     });
     return _PushOutcome(processedCount);
+  }
+
+  /// Whether the server's copy says the same as what was [sent]. Only fields
+  /// both sides have count; balances and value dates are the server's own.
+  @visibleForTesting
+  static bool sameContent(Object? sent, Object? server) {
+    if (sent is! Map || server is! Map) return false;
+    return server.keys
+        .where((k) => sent.containsKey(k) && !const {'currentBalance', 'valueUpdatedAt', 'createdAt'}.contains(k))
+        .every((k) => _sameValue(sent[k], server[k]));
+  }
+
+  static bool _sameValue(Object? a, Object? b) {
+    bool empty(Object? v) => v == null || v == '' || v == 0 || v == false || (v is List && v.isEmpty);
+    if (a == b || (empty(a) && empty(b))) return true;
+    if (a is List && b is List) {
+      return a.length == b.length && [for (var i = 0; i < a.length; i++) _sameValue(a[i], b[i])].every((same) => same);
+    }
+    if (a is Map && b is Map) return {...a.keys, ...b.keys}.every((k) => _sameValue(a[k], b[k]));
+    if (a is String && b is String) {
+      final (x, y) = (DateTime.tryParse(a), DateTime.tryParse(b));
+      return x != null && y != null && x.difference(y).inSeconds == 0;
+    }
+    return false;
   }
 
   static String _rejectReason(Map<String, dynamic> result) {
@@ -927,7 +1258,7 @@ class SyncEngine {
     for (final key in dateKeys) {
       final val = newMap[key];
       if (val is String) {
-        newMap[key] = Timestamp.fromDate(DateTime.parse(val));
+        newMap[key] = Timestamp.fromDate(parseDay(val));
       }
     }
     return newMap;
@@ -1363,7 +1694,14 @@ class SyncEngine {
       if (res.action == ConflictResolution.useRemote) {
         final converted = _convertRestJsonToFirestoreJson(remotePayload, ['createdAt']);
         final updatedCol = AccountCollection.fromDomain(
-          Account.fromJson(converted, clientId).copyWith(balanceAsOf: local.balanceAsOf),
+          Account.fromJson({
+            // Fields only the phone keeps: a server that leaves them out has
+            // not cleared them.
+            'institution': local.institution,
+            'iconName': local.iconName,
+            'isArchived': local.isArchived,
+            ...converted,
+          }, clientId).copyWith(balanceAsOf: local.balanceAsOf),
           serverId: serverId,
           serverUpdatedAt: remoteUpdatedAt,
           syncStatus: SyncStatus.synced,
@@ -1415,16 +1753,20 @@ class SyncEngine {
   /// Entity types whose deleted-elsewhere record can be restored as a new
   /// record. Others are matched by more than their clientId on the server
   /// (budgets by month and category) or referenced by clientId from other
-  /// records (accounts, categories), so a copy would not stick or would
-  /// orphan those references.
-  static const restorableAfterRemoteDelete = {'expense', 'loan', 'investment', 'category_rule'};
+  /// records (categories), so a copy would not stick or would orphan those
+  /// references. An account takes its transactions with it, see [_moveToCopy];
+  /// the shared "Unassigned" one is made again when it is needed.
+  static const restorableAfterRemoteDelete = {'expense', 'loan', 'investment', 'category_rule', 'account'};
+
+  static bool canRestoreAfterRemoteDelete(String entityType, String clientId) =>
+      restorableAfterRemoteDelete.contains(entityType) && clientId != 'default_bank';
 
   /// "Keep mine" for a record deleted on another device. The server never
   /// brings a deleted record back, so the local copy is pushed as a new
   /// record (new clientId) and the old one is tombstoned. Call inside an
   /// Isar write. Returns the new clientId, or null if it can't be restored.
   String? restoreDeletedAsNew(String entityType, String clientId) {
-    if (!restorableAfterRemoteDelete.contains(entityType)) return null;
+    if (!canRestoreAfterRemoteDelete(entityType, clientId)) return null;
     final isar = IsarDatabase.instance.isar;
     final copy = _findRow(isar, entityType, clientId);
     if (copy == null) return null;
@@ -1440,6 +1782,9 @@ class SyncEngine {
         r.id = isar.investmentCollections.autoIncrement();
       case CategoryRuleCollection r:
         r.id = isar.categoryRuleCollections.autoIncrement();
+      case AccountCollection r:
+        _moveToCopy(isar, r, newClientId);
+        r.id = isar.accountCollections.autoIncrement();
       default:
         return null;
     }
@@ -1470,6 +1815,43 @@ class SyncEngine {
       _putRow(isar, old);
     }
     return newClientId;
+  }
+
+  /// The transactions still on [account] here move to its copy, and the copy
+  /// starts with the balance the user kept: the ones that were deleted with
+  /// the account on the other device must not change it.
+  void _moveToCopy(Isar isar, AccountCollection account, String newClientId) {
+    final conflict = isar.conflictRecords.where().clientIdEqualTo(account.clientId).findFirst();
+    final kept = conflict == null ? null : (jsonDecode(conflict.localPayloadJson) as Map)['currentBalance'] as num?;
+    final ids = {account.clientId, if (account.serverId != null) account.serverId!};
+    var before = 0.0;
+    for (final t in isar.expenseCollections.where().isDeletedEqualTo(false).findAll()) {
+      if (!ids.contains(t.accountId) && !ids.contains(t.transferAccountId)) continue;
+      if (conflict != null && !t.createdAt.isAfter(conflict.conflictAt)) {
+        before += AccountBalances.effectOn(account,
+            amount: t.amount, accountId: t.accountId, transferAccountId: t.transferAccountId);
+      }
+      if (ids.contains(t.accountId)) t.accountId = newClientId;
+      if (ids.contains(t.transferAccountId)) t.transferAccountId = newClientId;
+      if (t.syncStatus == SyncStatus.conflict.name) {
+        // Pushed, or not, by the user's own choice for that one.
+        isar.expenseCollections.put(t);
+        continue;
+      }
+      t
+        ..dirty = true
+        ..syncStatus = (t.serverId == null ? SyncStatus.pendingCreate : SyncStatus.pendingUpdate).name
+        ..updatedAt = DateTime.now().toUtc();
+      isar.expenseCollections.put(t);
+      enqueue(
+        isar: isar,
+        entityType: 'expense',
+        clientId: t.clientId,
+        operationType: t.serverId == null ? 'create' : 'update',
+        payload: t.toSyncJson(),
+      );
+    }
+    if (kept != null) account.openingBalance = ((kept - before) * 100).roundToDouble() / 100;
   }
 
   SyncMetadataMixin? _findRow(Isar isar, String entityType, String clientId) {
@@ -1554,33 +1936,6 @@ class SyncEngine {
       ..serverPayloadJson = jsonEncode(remotePayload)
       ..conflictAt = DateTime.now().toUtc();
     isar.conflictRecords.put(conf);
-  }
-
-  int _getLocalVersion(String entityType, String clientId) {
-    final isar = IsarDatabase.instance.isar;
-    if (entityType == 'expense') {
-      final res = isar.expenseCollections.where().clientIdEqualTo(clientId).findFirst();
-      return res?.version ?? 1;
-    } else if (entityType == 'loan') {
-      final res = isar.loanCollections.where().clientIdEqualTo(clientId).findFirst();
-      return res?.version ?? 1;
-    } else if (entityType == 'investment') {
-      final res = isar.investmentCollections.where().clientIdEqualTo(clientId).findFirst();
-      return res?.version ?? 1;
-    } else if (entityType == 'budget') {
-      final res = isar.budgetCollections.where().clientIdEqualTo(clientId).findFirst();
-      return res?.version ?? 1;
-    } else if (entityType == 'category_rule') {
-      final res = isar.categoryRuleCollections.where().clientIdEqualTo(clientId).findFirst();
-      return res?.version ?? 1;
-    } else if (entityType == 'category') {
-      final res = isar.categoryCollections.where().clientIdEqualTo(clientId).findFirst();
-      return res?.version ?? 1;
-    } else if (entityType == 'account') {
-      final res = isar.accountCollections.where().clientIdEqualTo(clientId).findFirst();
-      return res?.version ?? 1;
-    }
-    return 1;
   }
 
   /// Records the server id/version without marking the record synced.

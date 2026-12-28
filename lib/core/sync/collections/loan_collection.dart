@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:isar_plus/isar_plus.dart';
 import '../../../../features/loans/models/loan_model.dart';
+import '../../utils/dates.dart';
 import '../sync_metadata.dart';
 
 part 'loan_collection.g.dart';
@@ -110,9 +111,7 @@ class LoanCollection with SyncMetadataMixin {
       'principal': principal,
       'total': total,
       'interestRate': interestRate,
-      'repaymentDate': repaymentDate != null
-          ? "${repaymentDate!.year.toString().padLeft(4, '0')}-${repaymentDate!.month.toString().padLeft(2, '0')}-${repaymentDate!.day.toString().padLeft(2, '0')}"
-          : null,
+      'repaymentDate': repaymentDate == null ? null : dayText(repaymentDate!),
       'status': status.toUpperCase(), // backend expect: ACTIVE | PAID | OVERDUE | PARTIAL
       'notes': notes,
       'createdAt': createdAt.toUtc().toIso8601String(),

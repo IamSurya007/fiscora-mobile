@@ -26,9 +26,10 @@ class IsarExpenseRepository implements IExpenseRepository {
     // Return a stream that watches all changes on expenses (excluding deleted ones)
     return _isar.expenseCollections
         .where()
-        .isDeletedEqualTo(false)
         .sortByDateDesc()
         .watch(fireImmediately: true)
+        // Not part of the query: that is not told when a record is deleted.
+        .map((all) => all.where((r) => !r.isDeleted))
         .map((list) => list.map((e) => e.toDomain()).toList());
   }
 
@@ -124,6 +125,7 @@ class IsarExpenseRepository implements IExpenseRepository {
           clientId: col.clientId,
           operationType: existing.serverId == null ? 'create' : 'update',
           payload: col.toSyncJson(),
+          cleared: SyncEngine.clearedBy('expense', existing.toSyncJson(), col.toSyncJson()),
         );
       }
     });
@@ -332,9 +334,10 @@ class IsarExpenseRepository implements IExpenseRepository {
   Stream<List<({String merchant, CategorySelection selection})>> watchMerchantRules() {
     return _isar.categoryRuleCollections
         .where()
-        .isDeletedEqualTo(false)
         .sortByMerchant()
         .watch(fireImmediately: true)
+        // Not part of the query: that is not told when a record is deleted.
+        .map((all) => all.where((r) => !r.isDeleted))
         .map((rows) => [
               for (final r in rows)
                 if (r.categoryId.isNotEmpty)
@@ -348,8 +351,9 @@ class IsarExpenseRepository implements IExpenseRepository {
       final rule = isar.categoryRuleCollections
           .where()
           .merchantEqualTo(merchant.trim(), caseSensitive: false)
+          .isDeletedEqualTo(false)
           .findFirst();
-      if (rule == null || rule.isDeleted) return;
+      if (rule == null) return;
       rule
         ..isDeleted = true
         ..dirty = true
@@ -377,12 +381,14 @@ class IsarExpenseRepository implements IExpenseRepository {
       final existing = isar.categoryRuleCollections
           .where()
           .merchantEqualTo(trimmed, caseSensitive: false)
+          // The server never brings a deleted record back, so a forgotten rule
+          // that is set again becomes a new record.
+          .isDeletedEqualTo(false)
           .findFirst();
 
       if (existing != null) {
         if (existing.categoryId != selection.categoryId ||
-            existing.subcategoryId != selection.subcategoryId ||
-            existing.isDeleted) {
+            existing.subcategoryId != selection.subcategoryId) {
           existing
             ..category = parentName
             ..categoryId = selection.categoryId
@@ -445,7 +451,7 @@ class IsarExpenseRepository implements IExpenseRepository {
   }
 
   @override
-  Future<void> updateExpensesCategory(String merchant, CategorySelection selection) async {
+  Future<void> updateExpensesCategory(String merchant, CategorySelection selection, {Set<String>? ids}) async {
     if (merchant.trim().isEmpty) return;
 
     await _isar.writeAsync((isar) {
@@ -457,6 +463,7 @@ class IsarExpenseRepository implements IExpenseRepository {
           .findAll();
 
       for (final exp in expenses) {
+        if (ids != null && !ids.contains(exp.clientId)) continue;
         final r = registry.resolve(selection.categoryId, selection.subcategoryId, isCredit: exp.amount < 0);
         exp
           ..categoryId = r.parent.id

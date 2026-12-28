@@ -30,6 +30,6 @@ final netWorthRemoteProvider = FutureProvider<NetWorthData?>((ref) async {
 
 /// Locally derivable net worth (sum of account balances on this device).
 final localNetWorthProvider = Provider<NetWorthSummary>((ref) {
-  final accounts = ref.watch(accountsStreamProvider).valueOrNull ?? const [];
+  final accounts = ref.watch(visibleAccountsProvider).valueOrNull ?? const [];
   return NetWorthSummary.fromAccounts(accounts);
 });

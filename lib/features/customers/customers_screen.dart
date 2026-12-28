@@ -2,12 +2,18 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../core/constants/app_colors.dart';
 import '../../core/constants/app_spacing.dart';
-import '../../core/constants/app_text_styles.dart';
 import '../../core/providers/repository_providers.dart';
-import 'package:fiscora/core/utils/money.dart';
+import '../../core/services/amount_privacy.dart';
+import '../../core/widgets/app_dialogs.dart';
+import '../../core/widgets/app_fields.dart';
+import '../../core/widgets/app_sheet.dart';
+import '../../core/widgets/page_parts.dart';
+import '../../core/widgets/section_card.dart';
+import '../../core/widgets/sheet_form.dart';
 
 /// A customer in the business credit ledger (udhaar). [balance] is
 /// sum(gave) - sum(got): positive means they owe you.
@@ -37,6 +43,9 @@ class Party {
 double totalReceivable(List<Party> parties) =>
     parties.fold(0.0, (s, p) => p.balance > 0 ? s + p.balance : s);
 
+/// Total customers paid ahead.
+double totalAdvance(List<Party> parties) => parties.fold(0.0, (s, p) => p.balance < 0 ? s - p.balance : s);
+
 /// The ledger lives on the server (no offline copy), so this needs a connection.
 final partiesProvider = FutureProvider.autoDispose<List<Party>>((ref) async {
   final dio = ref.read(syncApiClientProvider).dio;
@@ -45,11 +54,15 @@ final partiesProvider = FutureProvider.autoDispose<List<Party>>((ref) async {
   return list.map(Party.fromJson).toList();
 });
 
+/// What the server said about the input, or [fallback]. Never a raw error.
 String _apiMessage(Object e, String fallback) {
   if (e is DioException) {
+    final code = e.response?.statusCode ?? 0;
     final msg = e.response?.data is Map ? (e.response!.data as Map)['message'] : null;
-    if (msg is String) return msg;
-    if (msg is List && msg.isNotEmpty) return msg.first.toString();
+    if (code == 400 || code == 409) {
+      if (msg is String) return msg;
+      if (msg is List && msg.isNotEmpty) return msg.first.toString();
+    }
     if (e.response == null) return "You're offline. Connect to the internet and try again.";
   }
   return fallback;
@@ -62,151 +75,215 @@ class CustomersScreen extends ConsumerWidget {
     final messenger = ScaffoldMessenger.of(context);
     try {
       final res = await ref.read(syncApiClientProvider).dio.get('/parties/${p.id}/reminder');
-      final message = (res.data as Map)['message'] as String;
-      await Clipboard.setData(ClipboardData(text: message));
-      messenger.showSnackBar(SnackBar(
-        content: Text('Reminder copied. Paste it in WhatsApp to +91 ${p.phone}.'),
-      ));
+      await Clipboard.setData(ClipboardData(text: (res.data as Map)['message'] as String));
+      toastOn(messenger, 'Reminder copied. Paste it in WhatsApp to +91 ${p.phone}.');
     } catch (e) {
-      messenger.showSnackBar(SnackBar(content: Text(_apiMessage(e, 'Could not create the reminder.'))));
-    }
-  }
-
-  Future<void> _addCustomer(BuildContext context, WidgetRef ref) async {
-    final name = TextEditingController();
-    final phone = TextEditingController();
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Add customer'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: name,
-              autofocus: true,
-              textCapitalization: TextCapitalization.words,
-              decoration: const InputDecoration(labelText: 'Name'),
-            ),
-            TextField(
-              controller: phone,
-              keyboardType: TextInputType.phone,
-              decoration: const InputDecoration(labelText: 'Mobile (optional)', prefixText: '+91 '),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Add')),
-        ],
-      ),
-    );
-    final n = name.text.trim();
-    final ph = phone.text.trim();
-    name.dispose();
-    phone.dispose();
-    if (ok != true || n.isEmpty || !context.mounted) return;
-    final messenger = ScaffoldMessenger.of(context);
-    try {
-      await ref.read(syncApiClientProvider).dio.post('/parties', data: {
-        'name': n,
-        if (ph.isNotEmpty) 'phone': ph,
-      });
-      ref.invalidate(partiesProvider);
-    } catch (e) {
-      messenger.showSnackBar(SnackBar(content: Text(_apiMessage(e, 'Could not add the customer.'))));
+      toastOn(messenger, _apiMessage(e, "Couldn't create the reminder. Try again."));
     }
   }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final parties = ref.watch(partiesProvider);
-    final fmt = const MoneyFormat();
-
-    return Scaffold(
-      backgroundColor: AppColors.pageBackground,
-      appBar: AppBar(
-        title: Text('Customers', style: AppTextStyles.h2),
-        backgroundColor: AppColors.pageBackground,
-        elevation: 0,
-      ),
-      floatingActionButton: FloatingActionButton(
-        backgroundColor: AppColors.accent,
-        onPressed: () => _addCustomer(context, ref),
-        tooltip: 'Add customer',
-        child: const Icon(Icons.person_add_alt_1_rounded, color: Colors.white),
-      ),
+    void add() => showAppSheet(context, (_) => const AddCustomerSheet());
+    return PushedPage(
+      title: 'Customers',
+      actions: [
+        IconButton(tooltip: 'Add customer', icon: const Icon(Icons.person_add_alt_outlined), onPressed: add),
+      ],
       body: RefreshIndicator(
-        onRefresh: () => ref.refresh(partiesProvider.future),
-        child: parties.when(
-          loading: () => const Center(child: CircularProgressIndicator(color: AppColors.accent)),
-          error: (_, __) => ListView(children: const [
-            Padding(
-              padding: EdgeInsets.all(AppSpacing.xl),
-              child: Text(
-                "Couldn't load customers. You may be offline. Check your connection and pull to refresh.",
-                textAlign: TextAlign.center,
+        onRefresh: () => ref.refresh(partiesProvider.future).then((_) {}, onError: (_) {}),
+        child: ref.watch(partiesProvider).when(
+              loading: () => const SkeletonList(),
+              error: (_, __) => ScrollableMessage(
+                child: PageMessage.offline(
+                  message: 'Your customers are kept on the server. Check your connection.',
+                  onAction: () => ref.invalidate(partiesProvider),
+                ),
               ),
+              data: (list) => list.isEmpty
+                  ? ScrollableMessage(
+                      child: PageMessage(
+                        icon: Icons.people_outlined,
+                        title: 'No customers yet',
+                        message: 'Add the people you give goods or credit to, and track what they owe you.',
+                        actionLabel: 'Add customer',
+                        onAction: add,
+                      ),
+                    )
+                  : _content(context, ref, list),
             ),
-          ]),
-          data: (list) {
-            if (list.isEmpty) {
-              return ListView(children: [
-                Padding(
-                  padding: const EdgeInsets.all(AppSpacing.xl),
-                  child: Text(
-                    'No customers yet. Add the people you give goods or credit to, and track what they owe you.',
-                    style: AppTextStyles.caption,
-                    textAlign: TextAlign.center,
-                  ),
-                ),
-              ]);
-            }
-            return ListView(
-              padding: const EdgeInsets.only(bottom: 88),
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(
-                      AppSpacing.screenPadding, AppSpacing.sm, AppSpacing.screenPadding, AppSpacing.md),
-                  child: Text('You will get ₹${fmt.format(totalReceivable(list))}', style: AppTextStyles.h3),
-                ),
-                for (final p in list)
-                  ListTile(
-                    leading: CircleAvatar(
-                      backgroundColor: AppColors.inputFill,
-                      child: Text(
-                        p.name.isEmpty ? '?' : p.name[0].toUpperCase(),
-                        style: AppTextStyles.labelBold.copyWith(color: AppColors.primaryNavy),
-                      ),
-                    ),
-                    title: Text(p.name, style: AppTextStyles.h3),
-                    subtitle: Text(
-                      p.balance > 0
-                          ? 'You will get ₹${fmt.format(p.balance)}'
-                          : p.balance < 0
-                              ? 'Advance ₹${fmt.format(-p.balance)}'
-                              : 'Settled',
-                      style: AppTextStyles.caption.copyWith(
-                        color: p.balance > 0
-                            ? AppColors.incomeGreen
-                            : p.balance < 0
-                                ? AppColors.expenseRed
-                                : AppColors.mutedText,
-                      ),
-                    ),
-                    trailing: (p.balance > 0 && p.phone != null)
-                        ? IconButton(
-                            tooltip: 'Copy WhatsApp reminder',
-                            icon: const Icon(Icons.chat_rounded, color: AppColors.incomeGreen),
-                            onPressed: () => _remind(context, ref, p),
-                          )
-                        : null,
-                  ),
-              ],
-            );
-          },
-        ),
       ),
     );
   }
+
+  Widget _content(BuildContext context, WidgetRef ref, List<Party> list) {
+    final money = ref.watch(moneyProvider);
+    return ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      padding: EdgeInsets.only(top: 4, bottom: pageEnd(context)),
+      children: [
+        AppCard(
+          padding: const EdgeInsets.all(AppSpacing.md),
+          child: StatRow([
+            (label: 'You will get', value: money(totalReceivable(list)), color: null),
+            (label: 'Advance received', value: money(totalAdvance(list)), color: null),
+          ]),
+        ),
+        const SizedBox(height: AppSpacing.cardGap),
+        SectionCard.rows(
+          icon: Icons.people_outlined,
+          title: list.length == 1 ? '1 customer' : '${list.length} customers',
+          child: CardRows(children: [for (final p in list) _row(context, ref, money, p)]),
+        ),
+      ],
+    );
+  }
+
+  Widget _row(BuildContext context, WidgetRef ref, Money money, Party p) {
+    final owes = p.balance > 0;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        AppRow(
+          leading: IconBox(letter: initialOf(p.name)),
+          title: p.name,
+          caption: owes
+              ? 'You will get'
+              : p.balance < 0
+                  ? 'Advance received'
+                  : 'Settled',
+          value: money(p.balance.abs()),
+          valueColor: p.balance == 0 ? AppColors.textSecondary : null,
+        ),
+        if (owes && p.phone != null)
+          Padding(
+            padding: const EdgeInsets.only(left: AppSpacing.rowIndent - 12),
+            child: TextButton(
+              onPressed: () => _remind(context, ref, p),
+              child: Text('Remind', semanticsLabel: 'Remind ${p.name}'),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class AddCustomerSheet extends ConsumerStatefulWidget {
+  const AddCustomerSheet({super.key});
+
+  @override
+  ConsumerState<AddCustomerSheet> createState() => _AddCustomerSheetState();
+}
+
+class _AddCustomerSheetState extends ConsumerState<AddCustomerSheet> with SheetForm {
+  final _name = TextEditingController();
+  final _phone = TextEditingController();
+  final _gstin = TextEditingController();
+  bool _showMore = false;
+
+  /// Fixed for this form, so the server adds one customer however often it is
+  /// sent.
+  final _id = const Uuid().v4();
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _phone.dispose();
+    _gstin.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (saving) return;
+    final name = _name.text.trim();
+    final phone = _phone.text.replaceAll(RegExp(r'[\s-]'), '').replaceFirst(RegExp(r'^(\+91|0)'), '');
+    final gstin = _gstin.text.trim().toUpperCase();
+    final found = {
+      if (name.isEmpty) 'name': 'Enter a name',
+      if (phone.isNotEmpty && !RegExp(r'^\d{10}$').hasMatch(phone)) 'phone': 'Enter a 10-digit mobile number',
+      if (gstin.isNotEmpty && !RegExp(r'^[0-9A-Z]{15}$').hasMatch(gstin)) 'gstin': 'Enter the 15 characters of the GSTIN',
+    };
+    if (found.containsKey('gstin')) _showMore = true;
+    if (!check(found)) return;
+    String? why;
+    final ok = await store(() async {
+      try {
+        await ref.read(syncApiClientProvider).dio.post('/parties', data: {
+          'clientId': _id,
+          'name': name,
+          if (phone.isNotEmpty) 'phone': phone,
+          if (gstin.isNotEmpty) 'gstin': gstin,
+        });
+        return true;
+      } catch (e) {
+        why = _apiMessage(e, couldNotSave);
+        return false;
+      }
+    });
+    if (!mounted) return;
+    if (!ok) {
+      setState(() => failure = why);
+      return;
+    }
+    ref.invalidate(partiesProvider);
+    showAppToast(context, 'Customer added');
+    Navigator.pop(context);
+  }
+
+  @override
+  Widget build(BuildContext context) => AppSheet(
+        title: 'Add customer',
+        busy: saving,
+        isDirty: () => [_name, _phone, _gstin].any((c) => c.text.isNotEmpty),
+        footer: footer(onSave: _save),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            at(
+              'name',
+              AppTextField(
+                label: 'Name',
+                controller: _name,
+                focusNode: focusOf('name'),
+                autofocus: true,
+                capitalization: TextCapitalization.words,
+                error: errors['name'],
+                onChanged: changed('name'),
+              ),
+            ),
+            fieldGap,
+            at(
+              'phone',
+              AppTextField(
+                label: 'Mobile',
+                controller: _phone,
+                focusNode: focusOf('phone'),
+                optional: true,
+                prefix: '+91 ',
+                keyboardType: TextInputType.phone,
+                textInputAction: TextInputAction.done,
+                error: errors['phone'],
+                onChanged: changed('phone'),
+              ),
+            ),
+            const SizedBox(height: 4),
+            MoreDetails(open: _showMore, onTap: () => setState(() => _showMore = !_showMore)),
+            if (_showMore)
+              at(
+                'gstin',
+                AppTextField(
+                  label: 'GSTIN',
+                  controller: _gstin,
+                  focusNode: focusOf('gstin'),
+                  optional: true,
+                  capitalization: TextCapitalization.characters,
+                  maxLength: 15,
+                  textInputAction: TextInputAction.done,
+                  error: errors['gstin'],
+                  onChanged: changed('gstin'),
+                ),
+              ),
+          ],
+        ),
+      );
 }

@@ -1,347 +1,119 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:intl/intl.dart';
-import '../constants/app_colors.dart';
-import '../constants/app_text_styles.dart';
-import '../constants/app_spacing.dart';
-import '../../features/expenses/models/expense_model.dart';
+
 import '../../features/accounts/services/account_providers.dart';
 import '../../features/categories/services/category_providers.dart';
 import '../../features/categories/widgets/category_icon.dart';
+import '../../features/expenses/models/expense_model.dart';
+import '../../features/expenses/models/ledger_rules.dart';
+import '../../features/expenses/widgets/transaction_sheet.dart';
+import '../constants/app_colors.dart';
 import '../services/amount_privacy.dart';
-import 'package:fiscora/core/utils/money.dart';
-import 'package:fiscora/core/widgets/amount_text.dart';
-import 'package:fiscora/features/expenses/models/ledger_rules.dart';
+import '../utils/dates.dart';
+import 'app_row.dart';
 
-/// Fold / Axio style transaction tile — compact collapsed state, rich expanded state on tap.
-class TransactionTile extends ConsumerStatefulWidget {
-  final Expense expense;
-  final VoidCallback? onTap;
-  final VoidCallback? onLongPress;
+/// Payment methods in words. Anything else (older records) is shown as it is.
+String methodLabel(String method) => switch (method) {
+      'upi' => 'UPI',
+      '' => 'Not set',
+      _ => method[0].toUpperCase() + method.substring(1).replaceAll('_', ' '),
+    };
 
-  const TransactionTile({
-    super.key,
-    required this.expense,
-    this.onTap,
-    this.onLongPress,
-  });
-
-  @override
-  ConsumerState<TransactionTile> createState() => _TransactionTileState();
-}
-
-class _TransactionTileState extends ConsumerState<TransactionTile> {
-  bool _isExpanded = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final expense = widget.expense;
-    final isDebit = expense.amount > 0;
-    final isTransfer = expense.isTransfer;
-    final isBetweenAccounts = expense.transferAccountId.isNotEmpty;
-    // A transfer is never "excluded" in the spend sense; it just isn't spend.
-    final isExcluded = !expense.isCountedAsSpend && !isTransfer;
-    final hide = ref.watch(hideAmountsProvider);
-    final rawAmountText = isTransfer
-        ? '₹${const MoneyFormat().format(expense.amount.abs())}'
-        : '${isDebit ? '-' : '+'}₹${const MoneyFormat().format(expense.amount.abs())}';
-    final amountText = maskAmount(hide, rawAmountText);
-
-    final accounts = ref.watch(accountsStreamProvider).valueOrNull ?? [];
-    final matchingAccounts = accounts.where((a) => a.id == expense.accountId);
-    final account = matchingAccounts.isNotEmpty ? matchingAccounts.first : null;
-    final accountName = account?.name ?? '';
-    final toMatches = accounts.where((a) => a.id == expense.transferAccountId);
-    final transferLabel = isBetweenAccounts
-        ? '${accountName.isEmpty ? 'Account' : accountName} → ${toMatches.isNotEmpty ? toMatches.first.name : 'Account'}'
-        : null;
-
-    final registry = ref.watch(categoryRegistryProvider);
-    final categoryDisplay = registry.label(
-      expense.categoryId,
-      expense.subcategoryId,
-      isCredit: !isDebit,
-    );
-    final leafName = registry
-        .leaf(expense.categoryId, expense.subcategoryId, isCredit: !isDebit)
-        .name;
-
-    final day = expense.date.year == DateTime.now().year ? 'd MMM' : 'd MMM yyyy';
-    final dateFormatted = DateFormat('$day · h:mm a').format(expense.date);
-
-    return InkWell(
-      onTap: () {
-        setState(() {
-          _isExpanded = !_isExpanded;
-        });
-      },
-      onLongPress: widget.onLongPress,
-      borderRadius: BorderRadius.circular(AppSpacing.cardRadius),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 250),
-        curve: Curves.easeInOutCubic,
-        padding: const EdgeInsets.symmetric(
-          horizontal: AppSpacing.screenPadding,
-          vertical: AppSpacing.sm + 2,
-        ),
-        decoration: BoxDecoration(
-          color: _isExpanded
-              ? AppColors.primaryNavy.withValues(alpha: 0.02)
-              : Colors.transparent,
-          borderRadius: BorderRadius.circular(AppSpacing.cardRadius),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // ── Header (Collapsed & Top of Expanded) ──
-            Row(
-              children: [
-                // Icon chip
-                ExpenseCategoryIcon(
-                  categoryId: expense.categoryId,
-                  subcategoryId: expense.subcategoryId,
-                  isCredit: !isDebit,
-                  muted: isExcluded,
-                ),
-                const SizedBox(width: AppSpacing.md),
-                // Title + Subtitle
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        transferLabel ??
-                            (expense.merchant.isNotEmpty
-                                ? expense.merchant
-                                : expense.note.isNotEmpty
-                                    ? expense.note
-                                    : leafName),
-                        style: AppTextStyles.h3.copyWith(
-                          color: isExcluded ? AppColors.mutedText : null,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        _isExpanded ? dateFormatted : [
-                                if (!expense.isPersonal) 'Business',
-                                leafName,
-                                DateFormat(day).format(expense.date),
-                              ].join(' · '),
-                        style: AppTextStyles.caption,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: AppSpacing.sm),
-                // Amount + Expand Chevron
-                ConstrainedBox(
-                  constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.36),
-                  child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    AmountText(
-                      amountText,
-                      alignment: Alignment.centerRight,
-                      style: AppTextStyles.amountStyle(
-                        isDebit: isDebit,
-                        fontSize: 15,
-                      ).copyWith(
-                        color: (isExcluded || isTransfer) ? AppColors.mutedText : null,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Icon(
-                      _isExpanded
-                          ? Icons.keyboard_arrow_up_rounded
-                          : Icons.keyboard_arrow_down_rounded,
-                      size: 16,
-                      color: AppColors.mutedText,
-                    ),
-                  ],
-                ),
-                ),
-              ],
-            ),
-
-            // ── Expanded Story View ──
-            AnimatedCrossFade(
-              firstChild: const SizedBox.shrink(),
-              secondChild: Padding(
-                padding: const EdgeInsets.only(top: AppSpacing.md),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Divider(height: 1, color: AppColors.borderLight),
-                    const SizedBox(height: AppSpacing.md),
-                    
-                    // Chips Row: Category, Account, Method, Excluded
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        // Category / Subcategory chip
-                        _MetaChip(
-                          icon: categoryIconData(
-                            registry.leaf(expense.categoryId, expense.subcategoryId, isCredit: !isDebit).iconKey,
-                          ),
-                          label: categoryDisplay,
-                          color: AppColors.primaryNavy,
-                          bgColor: AppColors.inputFill,
-                        ),
-                        // Account chip
-                        if (account != null && accountName.isNotEmpty)
-                          _MetaChip(
-                            icon: Icons.account_balance_wallet_rounded,
-                            label: accountName,
-                            color: Color(account.colorValue),
-                            bgColor: Color(account.colorValue).withValues(alpha: 0.12),
-                          ),
-                        // Payment method chip
-                        _MetaChip(
-                          icon: Icons.payment_rounded,
-                          label: expense.method.toUpperCase(),
-                          color: AppColors.mutedText,
-                          bgColor: AppColors.inputFill,
-                        ),
-                        // Source chip
-                        if (expense.source != 'manual')
-                          _MetaChip(
-                            icon: Icons.sync_rounded,
-                            label: expense.source == 'notification' ? 'UPI APP' : expense.source.toUpperCase(),
-                            color: AppColors.accent,
-                            bgColor: AppColors.accent.withValues(alpha: 0.1),
-                          ),
-                        // Excluded pill
-                        if (isExcluded)
-                          _MetaChip(
-                            icon: Icons.block_rounded,
-                            label: isDebit ? 'Excluded from spends' : 'Excluded from income',
-                            color: isDebit ? AppColors.expenseRed : AppColors.incomeGreen,
-                            bgColor: isDebit
-                                ? AppColors.statusOverdueBackground
-                                : const Color(0xFFE8F5E9),
-                          ),
-                      ],
-                    ),
-
-                    // Note box if present
-                    if (expense.note.isNotEmpty) ...[
-                      const SizedBox(height: AppSpacing.sm + 4),
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.all(AppSpacing.sm + 2),
-                        decoration: BoxDecoration(
-                          color: AppColors.inputFill,
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Icon(Icons.notes_rounded,
-                                size: 14, color: AppColors.mutedText),
-                            const SizedBox(width: 6),
-                            Expanded(
-                              child: Text(
-                                expense.note,
-                                style: AppTextStyles.bodySmall.copyWith(
-                                  color: AppColors.primaryNavy,
-                                  fontSize: 12,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-
-                    // Action buttons: Edit
-                    if (widget.onTap != null) ...[
-                      const SizedBox(height: AppSpacing.sm + 4),
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: GestureDetector(
-                          onTap: widget.onTap,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 12, vertical: 6),
-                            decoration: BoxDecoration(
-                              color: AppColors.primaryNavy,
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const Icon(Icons.edit_rounded,
-                                    size: 13, color: Colors.white),
-                                const SizedBox(width: 4),
-                                Text(
-                                  'Edit Details',
-                                  style: AppTextStyles.caption.copyWith(
-                                    color: Colors.white,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              crossFadeState: _isExpanded
-                  ? CrossFadeState.showSecond
-                  : CrossFadeState.showFirst,
-              duration: const Duration(milliseconds: 250),
-            ),
-          ],
-        ),
-      ),
-    );
+/// "HDFC Salary to ICICI Amazon Pay", or the merchant, note or category.
+String transactionTitle(WidgetRef ref, Expense e) {
+  if (e.transferAccountId.isNotEmpty) {
+    final accounts = ref.watch(accountsStreamProvider).valueOrNull ?? const [];
+    String nameOf(String id, String other) => accounts.where((a) => a.id == id).firstOrNull?.name ?? other;
+    return '${nameOf(e.accountId, 'Account')} to ${nameOf(e.transferAccountId, 'account')}';
   }
+  final text = e.merchant.isNotEmpty
+      ? e.merchant
+      : e.note.isNotEmpty
+          ? e.note
+          : ref.watch(categoryRegistryProvider).leaf(e.categoryId, e.subcategoryId, isCredit: e.amount < 0).name;
+  return maskAmountsIn(ref.watch(hideAmountsProvider), text);
 }
 
-class _MetaChip extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final Color color;
-  final Color bgColor;
+/// The one word under the amount, when there is something to say.
+String? transactionTag(Expense e) => e.needsReview
+    ? 'To review'
+    : !e.isCountedAsSpend && !e.isTransfer
+        ? 'Not counted'
+        : !e.isPersonal
+            ? 'Business'
+            : e.splits.isNotEmpty
+                ? 'Split in ${e.splits.length}'
+                : e.spreadMonths > 1
+                    ? 'Over ${e.spreadMonths} months'
+                    : null;
 
-  const _MetaChip({
-    required this.icon,
-    required this.label,
-    required this.color,
-    required this.bgColor,
-  });
+/// A transaction as a row; tapping it opens its details.
+class TransactionTile extends ConsumerWidget {
+  final Expense expense;
+
+  /// For lists without day headers: the date instead of the account.
+  final bool showDate;
+
+  /// Under the row, with its own tap areas, e.g. personal or business for a
+  /// captured transaction.
+  final Widget? footer;
+
+  const TransactionTile({super.key, required this.expense, this.showDate = false, this.footer});
 
   @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      decoration: BoxDecoration(
-        color: bgColor,
-        borderRadius: BorderRadius.circular(6),
+  Widget build(BuildContext context, WidgetRef ref) {
+    final money = ref.watch(moneyProvider);
+    final registry = ref.watch(categoryRegistryProvider);
+    final accounts = ref.watch(accountsStreamProvider).valueOrNull ?? const [];
+    final account = accounts.where((a) => a.id == expense.accountId).firstOrNull?.name ?? '';
+
+    final isCredit = expense.amount < 0;
+    final isTransfer = expense.isTransfer;
+    // A transfer is never "not counted" in the spend sense; it just isn't spend.
+    final notCounted = !expense.isCountedAsSpend && !isTransfer;
+    final quiet = notCounted || isTransfer;
+    final plain = money(expense.amount.abs());
+    final betweenAccounts = expense.transferAccountId.isNotEmpty;
+
+    final category = betweenAccounts
+        ? 'Transfer'
+        : expense.splits.isNotEmpty
+            ? {for (final l in expense.splits) registry.leaf(l.categoryId, l.subcategoryId).name}.take(2).join(', ')
+            : registry.leaf(expense.categoryId, expense.subcategoryId, isCredit: isCredit).name;
+    final title = transactionTitle(ref, expense);
+    final tag = transactionTag(expense);
+    final verb = isTransfer ? 'moved' : isCredit ? 'received' : 'spent';
+
+    final row = AppRow(
+      minHeight: 60,
+      leading: ExcludeSemantics(
+        child: ExpenseCategoryIcon(
+          categoryId: expense.categoryId,
+          subcategoryId: expense.subcategoryId,
+          isCredit: isCredit,
+          muted: notCounted,
+        ),
       ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 11, color: color),
-          const SizedBox(width: 4),
-          Text(
-            label,
-            style: AppTextStyles.caption.copyWith(
-              fontSize: 11,
-              color: color,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ],
-      ),
+      title: title,
+      caption: [
+        category,
+        if (showDate) shortDate(expense.date) else if (!betweenAccounts && account.isNotEmpty) account,
+      ].join(' · '),
+      value: !money.hidden && isCredit && !quiet ? '+$plain' : plain,
+      // Spending is the normal case, so only money in gets a colour.
+      valueColor: quiet ? AppColors.textSecondary : isCredit ? AppColors.incomeGreen : null,
+      note: tag,
+      noteColor: expense.needsReview ? AppColors.warningText : null,
+      spoken: [
+        title,
+        category,
+        '$verb $plain',
+        if (tag != null) tag.toLowerCase(),
+        spokenDate(expense.date),
+        if (!betweenAccounts && account.isNotEmpty) account,
+      ].join(', '),
+      onTap: () => showTransactionDetails(context, expense),
     );
+    return footer == null ? row : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [row, footer!]);
   }
 }

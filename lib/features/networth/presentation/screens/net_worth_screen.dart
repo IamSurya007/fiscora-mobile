@@ -4,205 +4,167 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/constants/app_colors.dart';
 import '../../../../core/constants/app_spacing.dart';
 import '../../../../core/constants/app_text_styles.dart';
+import '../../../../core/services/amount_privacy.dart';
+import '../../../../core/utils/dates.dart';
+import '../../../../core/widgets/page_parts.dart';
+import '../../../../core/widgets/section_card.dart';
 import '../../models/net_worth.dart';
 import '../../services/networth_providers.dart';
-import '../widgets/net_worth_card.dart' show formatRupees;
 import '../widgets/net_worth_sparkline.dart';
 
-const _typeLabels = {
-  'bank': 'Bank accounts',
+/// What each kind of line is called, as a row caption.
+const _kinds = {
+  'bank': 'Bank account',
+  'bank_account': 'Bank account',
   'cash': 'Cash',
-  'wallet': 'Wallets',
-  'other': 'Other accounts',
-  'investments': 'Investments',
-  'loansGiven': 'Loans given',
-  'creditCards': 'Credit cards',
-  'loansTaken': 'Loans taken',
+  'wallet': 'Wallet',
+  'other': 'Account',
+  'credit_card': 'Credit card',
+  'creditcard': 'Credit card',
+  'card': 'Credit card',
 };
-const _assetKeys = ['bank', 'cash', 'wallet', 'other', 'investments', 'loansGiven'];
-const _liabilityKeys = ['creditCards', 'loansTaken'];
 
-/// Net worth with a trend chart and the assets/liabilities breakdown.
+/// Totals by kind, in the order they are shown.
+const _groups = [
+  ('bank', 'Bank accounts'),
+  ('cash', 'Cash'),
+  ('wallet', 'Wallets'),
+  ('other', 'Other accounts'),
+  ('investments', 'Investments'),
+  ('loansGiven', 'Owed to you'),
+  ('creditCards', 'Credit cards'),
+  ('loansTaken', 'Loans you owe'),
+];
+
+/// Net worth with a trend chart, then what is owned and what is owed.
 class NetWorthScreen extends ConsumerWidget {
   const NetWorthScreen({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final money = ref.watch(moneyProvider);
     final remote = ref.watch(netWorthRemoteProvider);
-    final local = ref.watch(localNetWorthProvider);
     final data = remote.valueOrNull;
+    final local = ref.watch(localNetWorthProvider);
     final summary = data?.current ?? local;
     final history = data?.history ?? const <NetWorthPoint>[];
-    final color = summary.netWorth >= 0 ? AppColors.incomeGreen : AppColors.expenseRed;
+    const gap = SizedBox(height: AppSpacing.cardGap);
 
-    final assetLines = [
-      ...summary.accounts.where((l) => !l.isLiability),
-      ...summary.investments,
-      ...summary.loans.where((l) => !l.isLiability),
+    final owned = [
+      for (final l in summary.accounts.where((l) => !l.isLiability)) (l, _kinds[l.type.toLowerCase()] ?? 'Account'),
+      for (final l in summary.investments) (l, 'Investment'),
+      for (final l in summary.loans.where((l) => !l.isLiability)) (l, 'Owed to you'),
     ];
-    final liabilityLines = [
-      ...summary.accounts.where((l) => l.isLiability),
-      ...summary.loans.where((l) => l.isLiability),
+    final owed = [
+      for (final l in summary.accounts.where((l) => l.isLiability)) (l, l.value < 0 ? 'Credit card, in credit' : 'Credit card'),
+      for (final l in summary.loans.where((l) => l.isLiability)) (l, 'Loan'),
+    ];
+    final groups = [
+      for (final (key, label) in _groups)
+        if ((summary.byType[key] ?? 0) != 0) 
+          // Cards paid more than was owed on them.
+          key == 'creditCards' && summary.byType[key]! < 0
+              ? ('Credit cards, in credit', -summary.byType[key]!)
+              : (label, summary.byType[key]!),
     ];
 
-    return Scaffold(
-      backgroundColor: AppColors.pageBackground,
-      appBar: AppBar(
-        title: const Text('Net worth'),
-        backgroundColor: AppColors.pageBackground,
-        elevation: 0,
-      ),
+    return PushedPage(
+      title: 'Net worth',
       body: RefreshIndicator(
-        color: AppColors.accent,
         onRefresh: () => ref.refresh(netWorthRemoteProvider.future),
         child: ListView(
           physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.all(AppSpacing.screenPadding),
+          padding: EdgeInsets.only(top: 4, bottom: pageEnd(context)),
           children: [
-            _Panel(
+            AppCard(
+              padding: const EdgeInsets.all(AppSpacing.md),
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Text('Net worth', style: AppTextStyles.label),
-                  const SizedBox(height: 4),
-                  Text(
-                    formatRupees(summary.netWorth),
-                    style: AppTextStyles.balanceLarge.copyWith(color: color),
+                  HeroAmount(
+                    label: 'Net worth',
+                    value: money(summary.netWorth),
+                    color: summary.netWorth < 0 ? AppColors.expenseRed : null,
+                    caption: data != null
+                        ? null
+                        : remote.isLoading
+                            ? 'Updating…'
+                            : 'Offline. Showing accounts on this phone only.',
                   ),
-                  const SizedBox(height: AppSpacing.sm),
-                  Row(
-                    children: [
-                      Expanded(child: _Stat('Assets', summary.assets, AppColors.incomeGreen)),
-                      Expanded(child: _Stat('Liabilities', summary.liabilities, AppColors.expenseRed)),
-                    ],
-                  ),
-                  if (summary.isLocal) ...[
-                    const SizedBox(height: AppSpacing.sm),
-                    Text(
-                      remote.isLoading
-                          ? 'Loading full figures…'
-                          : 'Offline: showing account balances on this device. Investments, loans and history need a connection.',
-                      style: AppTextStyles.caption,
+                  const SizedBox(height: AppSpacing.md),
+                  StatRow([
+                    (label: 'Owned', value: money(summary.assets), color: null),
+                    (
+                      label: summary.liabilities < 0 ? 'In credit' : 'Owed',
+                      value: money(summary.liabilities.abs()),
+                      color: null,
+                    ),
+                  ]),
+                  if (data == null && !remote.isLoading) ...[
+                    const SizedBox(height: 12),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: OutlinedButton(
+                        onPressed: () => ref.invalidate(netWorthRemoteProvider),
+                        child: const Text('Try again'),
+                      ),
                     ),
                   ],
                   if (history.length >= 2) ...[
                     const SizedBox(height: AppSpacing.md),
-                    NetWorthSparkline(points: history, color: color, height: 140, interactive: true),
-                    const SizedBox(height: 4),
-                    Text(
-                      '${history.length} days of history',
-                      style: AppTextStyles.caption,
+                    // The line's shape says little without a scale, but its
+                    // touch labels would show amounts.
+                    NetWorthSparkline(points: history, height: 140, interactive: !money.hidden),
+                    const SizedBox(height: 6),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(shortDate(parseDay(history.first.date)), style: AppTextStyles.caption),
+                        Text(shortDate(parseDay(history.last.date)), style: AppTextStyles.caption),
+                      ],
                     ),
                   ] else if (data != null) ...[
-                    const SizedBox(height: AppSpacing.sm),
-                    Text(
-                      'A trend appears after a few daily snapshots.',
-                      style: AppTextStyles.caption,
-                    ),
+                    const SizedBox(height: 12),
+                    Text('A chart shows up here after a few days.', style: AppTextStyles.caption),
                   ],
                 ],
               ),
             ),
-            if (summary.byType.isNotEmpty) ...[
-              const SizedBox(height: AppSpacing.md),
-              _Panel(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('By type', style: AppTextStyles.h3),
-                    const SizedBox(height: AppSpacing.sm),
-                    for (final k in [..._assetKeys, ..._liabilityKeys])
-                      if ((summary.byType[k] ?? 0) != 0)
-                        _Row(_typeLabels[k] ?? k, summary.byType[k]!, _liabilityKeys.contains(k)),
-                  ],
+            if (groups.isNotEmpty) ...[
+              gap,
+              SectionCard.rows(
+                icon: Icons.donut_small_outlined,
+                title: 'By type',
+                child: CardRows.plain(
+                  children: [for (final (label, value) in groups) AppRow(title: label, value: money(value))],
                 ),
               ),
             ],
-            const SizedBox(height: AppSpacing.md),
-            _Section('Assets', assetLines, false),
-            const SizedBox(height: AppSpacing.md),
-            _Section('Liabilities', liabilityLines, true),
-            const SizedBox(height: AppSpacing.xl),
+            gap,
+            _list('Owned', Icons.account_balance_outlined, owned, money, 'Nothing yet.'),
+            gap,
+            _list('Owed', Icons.credit_card_outlined, owed, money, 'You owe nothing.'),
           ],
         ),
       ),
     );
   }
-}
 
-class _Panel extends StatelessWidget {
-  final Widget child;
-  const _Panel({required this.child});
-
-  @override
-  Widget build(BuildContext context) => Container(
-        padding: const EdgeInsets.all(AppSpacing.cardPadding),
-        decoration: BoxDecoration(
-          color: AppColors.cardSurface,
-          borderRadius: BorderRadius.circular(AppSpacing.cardRadius),
-          border: Border.all(color: AppColors.borderLight),
-        ),
-        child: child,
-      );
-}
-
-class _Stat extends StatelessWidget {
-  final String label;
-  final double value;
-  final Color color;
-  const _Stat(this.label, this.value, this.color);
-
-  @override
-  Widget build(BuildContext context) => Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(label, style: AppTextStyles.caption),
-          Text(formatRupees(value), style: AppTextStyles.labelBold.copyWith(color: color)),
-        ],
-      );
-}
-
-class _Row extends StatelessWidget {
-  final String label;
-  final double value;
-  final bool liability;
-  const _Row(this.label, this.value, this.liability);
-
-  @override
-  Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.symmetric(vertical: 6),
-        child: Row(
-          children: [
-            Expanded(child: Text(label, style: AppTextStyles.bodyMedium)),
-            Text(
-              formatRupees(value),
-              style: AppTextStyles.labelBold.copyWith(
-                color: liability ? AppColors.expenseRed : AppColors.primaryNavy,
+  Widget _list(String title, IconData icon, List<(NetWorthLine, String)> lines, Money money, String empty) =>
+      lines.isEmpty
+          ? SectionCard(icon: icon, title: title, child: Text(empty, style: AppTextStyles.label))
+          : SectionCard.rows(
+              icon: icon,
+              title: title,
+              child: CardRows.plain(
+                children: [
+                  for (final (l, kind) in lines) AppRow(
+                      title: l.name,
+                      caption: kind,
+                      // In credit is said in words, without a minus.
+                      value: money(kind.endsWith('in credit') ? -l.value : l.value),
+                    ),
+                ],
               ),
-            ),
-          ],
-        ),
-      );
-}
-
-class _Section extends StatelessWidget {
-  final String title;
-  final List<NetWorthLine> lines;
-  final bool liability;
-  const _Section(this.title, this.lines, this.liability);
-
-  @override
-  Widget build(BuildContext context) => _Panel(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(title, style: AppTextStyles.h3),
-            const SizedBox(height: AppSpacing.sm),
-            if (lines.isEmpty)
-              Text('None', style: AppTextStyles.caption)
-            else
-              for (final l in lines) _Row(l.name, l.value, liability),
-          ],
-        ),
-      );
+            );
 }

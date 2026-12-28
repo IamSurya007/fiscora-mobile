@@ -35,11 +35,6 @@ class RagSource {
       'score': score,
     };
   }
-
-  String get scorePercentage {
-    final pct = (score * 100).clamp(0, 100).round();
-    return '$pct% match';
-  }
 }
 
 @immutable

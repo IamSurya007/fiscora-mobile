@@ -2,440 +2,318 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
-import '../../../../core/constants/app_colors.dart';
+
+import '../../../../core/providers/repository_providers.dart';
+import '../../../../core/utils/money.dart';
+import '../../../../core/widgets/app_controls.dart';
+import '../../../../core/widgets/app_dialogs.dart';
+import '../../../../core/widgets/app_fields.dart';
+import '../../../../core/widgets/app_row.dart';
+import '../../../../core/widgets/app_sheet.dart';
+import '../../../../core/widgets/color_swatches.dart';
+import '../../../../core/widgets/sheet_form.dart';
 import '../../../../core/constants/app_text_styles.dart';
-import '../../../../core/constants/app_spacing.dart';
 import '../../models/account_model.dart';
 import '../../services/account_providers.dart';
+import '../widgets/removed_accounts_sheet.dart';
+import '../widgets/adjust_balance_sheet.dart';
+
+const _colors = {
+  0xFF1E3A8A: 'Navy',
+  0xFF0284C7: 'Blue',
+  0xFF16A34A: 'Green',
+  0xFF991B1B: 'Crimson',
+  0xFFD97706: 'Amber',
+  0xFF7C3AED: 'Violet',
+  0xFFDB2777: 'Pink',
+  0xFF4B5563: 'Slate',
+};
 
 class AddEditAccountSheet extends ConsumerStatefulWidget {
   final Account? account;
-
   const AddEditAccountSheet({super.key, this.account});
 
   @override
   ConsumerState<AddEditAccountSheet> createState() => _AddEditAccountSheetState();
 }
 
-class _AddEditAccountSheetState extends ConsumerState<AddEditAccountSheet> {
-  final _nameController = TextEditingController();
-  final _institutionController = TextEditingController();
-  final _balanceController = TextEditingController();
-  final _limitController = TextEditingController();
-  final _dueDayController = TextEditingController();
+class _AddEditAccountSheetState extends ConsumerState<AddEditAccountSheet> with SheetForm {
+  final _name = TextEditingController();
+  final _institution = TextEditingController();
+  final _balance = TextEditingController();
+  final _limit = TextEditingController();
+  final _dueDay = TextEditingController();
 
-  AccountType _selectedType = AccountType.bank_account;
-  int _selectedColor = AccountType.bank_account.defaultColor.value;
-  bool _isSaving = false;
+  AccountType _type = AccountType.bank_account;
+
+  /// Null until one is chosen: a new account starts with an unused colour.
+  int? _chosenColor;
+  int get _color {
+    if (_chosenColor != null) return _chosenColor!;
+    final used = {
+      for (final a in ref.read(accountsStreamProvider).valueOrNull ?? const <Account>[]) a.colorValue,
+    };
+    return _colors.keys.firstWhere((c) => !used.contains(c), orElse: () => _colors.keys.first);
+  }
+
 
   /// Who the account belongs to: personal, business, or mixed (asks per capture).
   String _ownership = 'personal';
+  bool _showMore = false;
 
-  final List<int> _colorPalette = const [
-    0xFF1E3A8A, // Navy
-    0xFF0284C7, // Cyan / Blue
-    0xFF16A34A, // Emerald Green
-    0xFF991B1B, // Crimson Red
-    0xFFD97706, // Amber Gold
-    0xFF7C3AED, // Violet
-    0xFFDB2777, // Pink
-    0xFF4B5563, // Slate
-  ];
+  /// Fixed for this form, so trying again never adds a second account.
+  final _id = const Uuid().v4();
+  late final String _opened;
+  bool _inCredit = false;
+  late final double? _openedBalance;
+
+  /// The balance as it is stored: below zero for a card in credit.
+  double? get _typedBalance {
+    final v = parseSignedAmount(_balance.text);
+    return v != null && _inCredit ? -v : v;
+  }
+
+  bool get _isCard => _type == AccountType.credit_card;
 
   @override
   void initState() {
     super.initState();
-    final acc = widget.account;
-    if (acc != null) {
-      _nameController.text = acc.name;
-      _institutionController.text = acc.institution;
-      _balanceController.text = acc.currentBalance == acc.currentBalance.toInt()
-          ? acc.currentBalance.toInt().toString()
-          : acc.currentBalance.toString();
-      _dueDayController.text = acc.dueDay?.toString() ?? '';
-      _limitController.text = acc.creditLimit == acc.creditLimit.toInt()
-          ? acc.creditLimit.toInt().toString()
-          : acc.creditLimit.toString();
-      _selectedType = acc.type;
-      _selectedColor = acc.colorValue;
-      _ownership = acc.ownership;
+    final a = widget.account;
+    if (a != null) {
+      _name.text = a.name;
+      _institution.text = a.institution;
+      _balance.text = openingText(a);
+      _inCredit = a.isInCredit;
+      _limit.text = a.creditLimit > 0 ? amountInput(a.creditLimit) : '';
+      _dueDay.text = a.dueDay?.toString() ?? '';
+      _type = a.type;
+      _chosenColor = a.colorValue;
+      _ownership = a.ownership;
+      _showMore = a.institution.isNotEmpty || a.ownership != 'personal';
     }
+    _openedBalance = _typedBalance;
+    _opened = _snapshot();
   }
 
   @override
   void dispose() {
-    _nameController.dispose();
-    _institutionController.dispose();
-    _balanceController.dispose();
-    _limitController.dispose();
-    _dueDayController.dispose();
+    for (final c in [_name, _institution, _balance, _limit, _dueDay]) {
+      c.dispose();
+    }
     super.dispose();
   }
 
-  int? _dueDay() {
-    final v = int.tryParse(_dueDayController.text.trim());
-    return v != null && v >= 1 && v <= 31 ? v : null;
+  String _snapshot() =>
+      [_name.text, _institution.text, _balance.text, _limit.text, _dueDay.text, _type, _chosenColor, _ownership, _inCredit].join('|');
+
+  Future<void> _pickType() async {
+    final picked = await pickOption<AccountType>(
+      context,
+      title: 'Type',
+      selected: _type,
+      options: [
+        for (final t in AccountType.values) PickOption(t, t.displayName, leading: IconBox(icon: t.icon)),
+      ],
+    );
+    if (picked == null || !mounted || picked.value == _type) return;
+    setState(() {
+      _type = picked.value;
+      // Only a card can be in credit; elsewhere the same money has a minus.
+      if (_inCredit && !_isCard) {
+        final v = _typedBalance;
+        _inCredit = false;
+        if (v != null && v < 0) _balance.text = '-${amountInput(-v)}';
+      }
+    });
+  }
+
+  /// Opens over this form, so nothing typed here is lost by looking.
+  Future<void> _restore() async {
+    final restored = await showAppSheet<bool>(context, (_) => const RemovedAccountsSheet());
+    if (restored == true && mounted) Navigator.pop(context);
   }
 
   Future<void> _save() async {
-    final name = _nameController.text.trim();
-    if (name.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please enter an account name')),
-      );
+    if (saving) return;
+    final balance = _typedBalance;
+    final limit = _limit.text.trim().isEmpty ? 0.0 : parseAmount(_limit.text);
+    final dueDay = int.tryParse(_dueDay.text.trim());
+    if (!check({
+      if (_name.text.trim().isEmpty) 'name': 'Enter a name',
+      if (_balance.text.trim().isNotEmpty && balance == null) 'balance': 'Enter an amount, such as 24,500',
+      if (_isCard && limit == null) 'limit': 'Enter an amount, such as 1,00,000',
+      if (_isCard && _dueDay.text.trim().isNotEmpty && (dueDay == null || dueDay < 1 || dueDay > 31))
+        'dueDay': 'Enter a day from 1 to 31',
+    })) {
       return;
     }
 
-    final balanceText = _balanceController.text.trim().replaceAll(',', '');
-    final balance = double.tryParse(balanceText) ?? 0.0;
-
-    final limitText = _limitController.text.trim().replaceAll(',', '');
-    final limit = double.tryParse(limitText) ?? 0.0;
-
-    setState(() => _isSaving = true);
-
-    final notifier = ref.read(accountNotifierProvider.notifier);
-    final existing = widget.account;
-
-    if (existing != null) {
-      final updated = existing.copyWith(
-        name: name,
-        type: _selectedType,
-        institution: _institutionController.text.trim(),
-        currentBalance: balance,
-        creditLimit: _selectedType == AccountType.credit_card ? limit : 0.0,
-        dueDay: _selectedType == AccountType.credit_card ? _dueDay() : null,
-        colorValue: _selectedColor,
-        ownership: _ownership,
-      );
-      await notifier.updateAccount(updated);
-      // Only an edited balance field moves the balance. Comparing with the value
-      // the form opened with (not the live balance) means an SMS imported while
-      // the sheet was open isn't undone by saving a rename.
-      if (balance != existing.currentBalance) {
-        await notifier.updateAccountBalance(existing.id, balance);
-      }
-    } else {
-      final newAccount = Account(
-        id: const Uuid().v4(),
-        name: name,
-        type: _selectedType,
-        institution: _institutionController.text.trim(),
-        currentBalance: balance,
-        creditLimit: _selectedType == AccountType.credit_card ? limit : 0.0,
-        dueDay: _selectedType == AccountType.credit_card ? _dueDay() : null,
-        colorValue: _selectedColor,
-        ownership: _ownership,
-        createdAt: DateTime.now(),
-      );
-      await notifier.addAccount(newAccount);
+    final old = widget.account;
+    if (!await store(() => old != null ? _update(old, balance, limit!, dueDay) : _add(balance, limit!, dueDay))) {
+      final removed = old != null && await ref.read(accountRepositoryProvider).isRemoved(old.id);
+      if (removed && mounted) setState(() => failure = accountRemovedMessage);
+      return;
     }
-
-    if (mounted) {
-      Navigator.pop(context);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(existing != null ? 'Account updated' : 'Account created'),
-          backgroundColor: AppColors.primaryNavy,
-          behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        ),
-      );
-    }
+    if (!mounted) return;
+    showAppToast(context, old != null ? 'Account updated' : 'Account added');
+    Navigator.pop(context);
   }
+
+  Future<bool> _update(Account old, double? balance, double limit, int? dueDay) async {
+    final notifier = ref.read(accountNotifierProvider.notifier);
+    return notifier.updateAccount(
+      old.copyWith(
+        name: _name.text.trim(),
+        type: _type,
+        institution: _institution.text.trim(),
+        creditLimit: _isCard ? limit : 0.0,
+        dueDay: () => _isCard ? dueDay : null,
+        colorValue: _color,
+        ownership: _ownership,
+      ),
+      // Only an edited balance field moves the balance. Comparing with what the
+      // form opened with (not the live balance) means an SMS imported while the
+      // sheet was open isn't undone by saving a rename.
+      balance: balance == _openedBalance ? null : balance,
+    );
+  }
+
+  Future<bool> _add(double? balance, double limit, int? dueDay) =>
+      ref.read(accountNotifierProvider.notifier).addAccount(Account(
+            id: _id,
+            name: _name.text.trim(),
+            type: _type,
+            institution: _institution.text.trim(),
+            currentBalance: balance ?? 0,
+            creditLimit: _isCard ? limit : 0.0,
+            dueDay: _isCard ? dueDay : null,
+            colorValue: _color,
+            ownership: _ownership,
+            createdAt: DateTime.now(),
+          ));
 
   @override
   Widget build(BuildContext context) {
-    final bottom = MediaQuery.of(context).viewInsets.bottom;
-
-    return Container(
-      decoration: const BoxDecoration(
-        color: AppColors.cardSurface,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-      ),
-      padding: EdgeInsets.fromLTRB(
-        AppSpacing.screenPadding,
-        AppSpacing.md,
-        AppSpacing.screenPadding,
-        bottom + AppSpacing.lg,
-      ),
-      child: SingleChildScrollView(
+    ref.watch(accountsStreamProvider);
+    return AppSheet(
+        title: widget.account != null ? 'Edit account' : 'Add account',
+        busy: saving,
+        isDirty: () => _snapshot() != _opened,
+        footer: footer(onSave: _save, label: widget.account != null ? 'Save changes' : 'Save'),
         child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // Handle bar
-            Center(
-              child: Container(
-                width: 40,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: AppColors.borderLight,
-                  borderRadius: BorderRadius.circular(2),
-                ),
+            SelectField(label: 'Type', value: _type.displayName, onTap: _pickType),
+            fieldGap,
+            at(
+              'name',
+              AppTextField(
+                label: 'Name',
+                controller: _name,
+                focusNode: focusOf('name'),
+                hint: 'Such as HDFC Salary',
+                capitalization: TextCapitalization.words,
+                error: errors['name'],
+                onChanged: changed('name'),
               ),
             ),
-            const SizedBox(height: AppSpacing.md),
-
-            // Title
-            Text(
-              widget.account != null ? 'Edit Account' : 'Add New Account',
-              style: AppTextStyles.h2,
-            ),
-            const SizedBox(height: AppSpacing.lg),
-
-            // Account Name
-            Text('Account Name', style: AppTextStyles.label),
-            const SizedBox(height: AppSpacing.xs),
-            TextField(
-              controller: _nameController,
-              style: AppTextStyles.bodyMedium,
-              decoration: InputDecoration(
-                hintText: 'e.g. HDFC Salary, Amex, Paytm Wallet',
-                filled: true,
-                fillColor: AppColors.inputFill,
-                contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: const BorderSide(color: AppColors.borderLight),
-                ),
+            fieldGap,
+            at(
+              'balance',
+              AppTextField.amount(
+                label: _inCredit
+                    ? 'In credit'
+                    : _isCard
+                        ? 'Amount owed'
+                        : 'Balance',
+                controller: _balance,
+                focusNode: focusOf('balance'),
+                error: errors['balance'],
+                onChanged: changed('balance'),
               ),
             ),
-            const SizedBox(height: AppSpacing.md),
-
-            // Account Type Selector
-            Text('Account Type', style: AppTextStyles.label),
-            const SizedBox(height: AppSpacing.xs),
-            SizedBox(
-              height: 40,
-              child: ListView.builder(
-                scrollDirection: Axis.horizontal,
-                itemCount: AccountType.values.length,
-                itemBuilder: (context, i) {
-                  final type = AccountType.values[i];
-                  final isSelected = _selectedType == type;
-                  return GestureDetector(
-                    onTap: () {
-                      setState(() {
-                        _selectedType = type;
-                        _selectedColor = type.defaultColor.value;
-                      });
-                    },
-                    child: Container(
-                      margin: const EdgeInsets.only(right: 8),
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: isSelected ? Color(_selectedColor) : AppColors.inputFill,
-                        borderRadius: BorderRadius.circular(20),
-                        border: Border.all(
-                          color: isSelected ? Color(_selectedColor) : AppColors.borderLight,
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            type.icon,
-                            size: 16,
-                            color: isSelected ? Colors.white : AppColors.primaryNavy,
-                          ),
-                          const SizedBox(width: 6),
-                          Text(
-                            type.displayName,
-                            style: AppTextStyles.caption.copyWith(
-                              color: isSelected ? Colors.white : AppColors.primaryNavy,
-                              fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  );
-                },
-              ),
-            ),
-            const SizedBox(height: AppSpacing.md),
-
-            // Institution (Optional)
-            Text('Bank / Provider (Optional)', style: AppTextStyles.label),
-            const SizedBox(height: AppSpacing.xs),
-            TextField(
-              controller: _institutionController,
-              style: AppTextStyles.bodyMedium,
-              decoration: InputDecoration(
-                hintText: 'e.g. HDFC Bank, ICICI, Paytm',
-                filled: true,
-                fillColor: AppColors.inputFill,
-                contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: const BorderSide(color: AppColors.borderLight),
-                ),
-              ),
-            ),
-            const SizedBox(height: AppSpacing.md),
-
-            // Balance & Credit Limit
-            Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        _selectedType == AccountType.credit_card
-                            ? 'Outstanding (₹)'
-                            : 'Current Balance (₹)',
-                        style: AppTextStyles.label,
-                      ),
-                      const SizedBox(height: AppSpacing.xs),
-                      TextField(
-                        controller: _balanceController,
-                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                        style: AppTextStyles.bodyMedium,
-                        decoration: InputDecoration(
-                          hintText: '0',
-                          filled: true,
-                          fillColor: AppColors.inputFill,
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12),
-                            borderSide: const BorderSide(color: AppColors.borderLight),
-                          ),
-                        ),
-                      ),
-                    ],
+            if (_isCard && (widget.account?.isInCredit ?? false)) ...[
+              const SizedBox(height: 6),
+              InCreditSwitch(value: _inCredit, onChanged: (v) => setState(() => _inCredit = v)),
+            ],
+            if (_isCard) ...[
+              fieldGap,
+              FieldPair(
+                at(
+                  'limit',
+                  AppTextField.amount(
+                    label: 'Credit limit',
+                    controller: _limit,
+                    focusNode: focusOf('limit'),
+                    optional: true,
+                    error: errors['limit'],
+                    onChanged: changed('limit'),
                   ),
                 ),
-                if (_selectedType == AccountType.credit_card) ...[
-                  const SizedBox(width: AppSpacing.sm),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text('Credit Limit (₹)', style: AppTextStyles.label),
-                        const SizedBox(height: AppSpacing.xs),
-                        TextField(
-                          controller: _limitController,
-                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                          style: AppTextStyles.bodyMedium,
-                          decoration: InputDecoration(
-                            hintText: 'e.g. 100000',
-                            filled: true,
-                            fillColor: AppColors.inputFill,
-                            contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(12),
-                              borderSide: const BorderSide(color: AppColors.borderLight),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
+                at(
+                  'dueDay',
+                  AppTextField(
+                    label: 'Due day',
+                    controller: _dueDay,
+                    focusNode: focusOf('dueDay'),
+                    optional: true,
+                    hint: '1 to 31',
+                    keyboardType: TextInputType.number,
+                    formatters: [FilteringTextInputFormatter.digitsOnly],
+                    error: errors['dueDay'],
+                    onChanged: changed('dueDay'),
                   ),
-                ],
-              ],
-            ),
-            if (_selectedType == AccountType.credit_card) ...[
-              const SizedBox(height: AppSpacing.md),
-              Text('Payment due day (1-31)', style: AppTextStyles.label),
-              const SizedBox(height: AppSpacing.xs),
-              TextField(
-                controller: _dueDayController,
-                keyboardType: TextInputType.number,
-                style: AppTextStyles.bodyMedium,
-                decoration: InputDecoration(
-                  hintText: 'e.g. 5 — shows the bill in Upcoming bills',
-                  filled: true,
-                  fillColor: AppColors.inputFill,
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: const BorderSide(color: AppColors.borderLight),
-                  ),
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text('With a payment due day, the bill shows in Upcoming bills.', style: AppTextStyles.caption),
+            ],
+            const SizedBox(height: 4),
+            MoreDetails(open: _showMore, onTap: () => setState(() => _showMore = !_showMore)),
+            if (_showMore) ...[
+              AppTextField(
+                label: 'Bank or provider',
+                controller: _institution,
+                optional: true,
+                hint: 'Such as HDFC Bank',
+                capitalization: TextCapitalization.words,
+              ),
+              fieldGap,
+              LabeledField(
+                label: 'Used for',
+                child: AppSegmented(
+                  options: const [('personal', 'Personal'), ('business', 'Business'), ('mixed', 'Mixed')],
+                  selected: _ownership,
+                  onChanged: (v) => setState(() => _ownership = v),
+                ),
+              ),
+              if (_ownership == 'mixed')
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text('Each captured transaction asks: personal or business?', style: AppTextStyles.caption),
+                ),
+              fieldGap,
+              LabeledField(
+                label: 'Colour',
+                child: ColorSwatches(
+                  colors: _colors.keys.toList(),
+                  names: _colors.values.toList(),
+                  selected: _color,
+                  onChanged: (c) => setState(() => _chosenColor = c),
                 ),
               ),
             ],
-            const SizedBox(height: AppSpacing.md),
-
-            // Ownership: decides the default scope of its transactions
-            Text('Used for', style: AppTextStyles.label),
-            const SizedBox(height: AppSpacing.xs),
-            Wrap(
-              spacing: 8,
-              children: [
-                for (final (value, label) in const [
-                  ('personal', 'Personal'),
-                  ('business', 'Business'),
-                  ('mixed', 'Mixed'),
-                ])
-                  ChoiceChip(
-                    label: Text(label),
-                    selected: _ownership == value,
-                    onSelected: (_) => setState(() => _ownership = value),
-                  ),
-              ],
-            ),
-            if (_ownership == 'mixed')
-              Padding(
-                padding: const EdgeInsets.only(top: 4),
-                child: Text(
-                  'Captures from this account ask personal or business.',
-                  style: AppTextStyles.caption,
-                ),
+            if (widget.account == null)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton(
+                  // In line with More details above it.
+                  style: TextButton.styleFrom(padding: EdgeInsets.zero),
+                  onPressed: _restore,
+                  child: const Text('Restore a removed account')),
               ),
-            const SizedBox(height: AppSpacing.md),
-
-            // Color Accent Selector
-            Text('Card Theme Color', style: AppTextStyles.label),
-            const SizedBox(height: AppSpacing.xs),
-            Row(
-              children: _colorPalette.map((colorVal) {
-                final isSelected = _selectedColor == colorVal;
-                return GestureDetector(
-                  onTap: () => setState(() => _selectedColor = colorVal),
-                  child: Container(
-                    margin: const EdgeInsets.only(right: 10),
-                    width: 32,
-                    height: 32,
-                    decoration: BoxDecoration(
-                      color: Color(colorVal),
-                      shape: BoxShape.circle,
-                      border: Border.all(
-                        color: isSelected ? AppColors.primaryNavy : Colors.transparent,
-                        width: 2.5,
-                      ),
-                    ),
-                    child: isSelected
-                        ? const Icon(Icons.check, size: 16, color: Colors.white)
-                        : null,
-                  ),
-                );
-              }).toList(),
-            ),
-            const SizedBox(height: AppSpacing.lg),
-
-            // Save Button
-            SizedBox(
-              width: double.infinity,
-              height: 54,
-              child: ElevatedButton(
-                onPressed: _isSaving ? null : _save,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppColors.primaryNavy,
-                  foregroundColor: Colors.white,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                ),
-                child: _isSaving
-                    ? const CircularProgressIndicator(color: Colors.white, strokeWidth: 2)
-                    : Text(
-                        widget.account != null ? 'Save Changes' : 'Create Account',
-                        style: AppTextStyles.buttonText,
-                      ),
-              ),
-            ),
           ],
         ),
-      ),
-    );
+      );
   }
 }

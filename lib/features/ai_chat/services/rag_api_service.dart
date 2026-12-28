@@ -96,7 +96,7 @@ class RagApiService {
   Map<String, dynamic> _asMap(dynamic data) {
     if (data is Map<String, dynamic>) return data;
     if (data is String) return jsonDecode(data) as Map<String, dynamic>;
-    throw RagApiException('Unexpected response format from server.');
+    throw RagApiException("Couldn't get an answer. Try again.");
   }
 
   /// Asks a question. Pass [conversationId] to continue a saved conversation
@@ -171,20 +171,20 @@ class RagApiService {
         print('RagApiService DioError: ${e.message} | Response: ${e.response?.data}');
       }
       final statusCode = e.response?.statusCode;
-      String userFriendlyMessage = 'Unable to connect to Fiscora AI service.';
+      String userFriendlyMessage = "You're offline. Connect to the internet and try again.";
       if (e.type == DioExceptionType.connectionTimeout ||
           e.type == DioExceptionType.receiveTimeout) {
-        userFriendlyMessage = 'Request timed out. Please check your internet connection.';
+        userFriendlyMessage = 'This is taking too long. Check your connection and try again.';
       } else if (statusCode == 401 || statusCode == 403) {
-        userFriendlyMessage = 'Authentication token expired. Please re-login.';
+        userFriendlyMessage = 'Your session has ended. Sign in again to ask questions.';
       } else if (statusCode == 429) {
         userFriendlyMessage = "You're sending questions too quickly. Please wait a minute and try again.";
       } else if (statusCode == 400) {
-        userFriendlyMessage = 'Please ask a slightly longer question (3 to 500 characters).';
+        userFriendlyMessage = 'Ask a question of 3 to 500 characters.';
       } else if (statusCode == 404) {
-        userFriendlyMessage = 'This conversation no longer exists.';
+        userFriendlyMessage = 'This chat no longer exists.';
       } else if (statusCode != null && statusCode >= 500) {
-        userFriendlyMessage = 'Fiscora AI server is currently undergoing maintenance.';
+        userFriendlyMessage = 'Fiscora AI is not available right now. Try again in a few minutes.';
       } else if (e.response?.data is Map &&
           (e.response!.data as Map).containsKey('message')) {
         final message = (e.response!.data as Map)['message'];
@@ -194,7 +194,8 @@ class RagApiService {
       throw RagApiException(userFriendlyMessage, statusCode: statusCode);
     } catch (e) {
       if (e is RagApiException) rethrow;
-      throw RagApiException('An unexpected error occurred: ${e.toString()}');
+      if (kDebugMode) print('RagApiService error: $e');
+      throw RagApiException("Couldn't get an answer. Try again.");
     }
   }
 }

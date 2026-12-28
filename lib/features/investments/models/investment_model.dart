@@ -2,7 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 
 class Investment {
   final String id;
-  final String type; // RD | SIP | MF
+  final String type; // RD | SIP | MF | FD | PPF | OTHER
   final String name;
   final double monthlyAmount;
   final double principal;
@@ -78,7 +78,7 @@ class Investment {
     double? monthlyAmount,
     double? principal,
     double? maturityAmount,
-    double? currentValue,
+    double? Function()? currentValue,
     int? durationMonths,
     DateTime? startDate,
     DateTime? maturityDate,
@@ -91,22 +91,12 @@ class Investment {
       monthlyAmount: monthlyAmount ?? this.monthlyAmount,
       principal: principal ?? this.principal,
       maturityAmount: maturityAmount ?? this.maturityAmount,
-      currentValue: currentValue ?? this.currentValue,
+      // A function, so that a value can also be cleared.
+      currentValue: currentValue != null ? currentValue() : this.currentValue,
       durationMonths: durationMonths ?? this.durationMonths,
       startDate: startDate ?? this.startDate,
       maturityDate: maturityDate ?? this.maturityDate,
       institution: institution ?? this.institution,
     );
-  }
-
-  int get daysToMaturity =>
-      maturityDate.difference(DateTime.now()).inDays.clamp(0, 99999);
-
-  double get progressFraction {
-    final totalDays =
-        maturityDate.difference(startDate).inDays;
-    if (totalDays == 0) return 1.0;
-    final elapsed = DateTime.now().difference(startDate).inDays;
-    return (elapsed / totalDays).clamp(0.0, 1.0);
   }
 }

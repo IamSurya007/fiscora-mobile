@@ -11,15 +11,20 @@ import 'package:fiscora/core/sync/sync_metadata.dart';
 import 'package:fiscora/features/expenses/models/expense_model.dart';
 import 'package:fiscora/features/loans/models/loan_model.dart';
 
+import 'rule_server.dart';
+
 /// Test doubles and seed helpers for sync engine tests.
 
 typedef PushHandler = Future<List<Map<String, dynamic>>> Function(
     String entityType, List<Map<String, dynamic>> ops);
 
-/// Answers pushes with [onPush] and pulls from [pages] (one queued page per
-/// call, empty once they run out). Records every call.
+/// Pushes and pulls go to [server], which follows the real server's rules.
+/// [onPush] takes over the answers to pushes (a lost connection, an odd
+/// answer); pages queued in [pages] are pulled before the server's own.
+/// Records every call.
 class FakeSyncApiClient implements SyncApiClient {
-  PushHandler onPush = (entityType, ops) async => [];
+  final server = RuleServer();
+  late PushHandler onPush = server.push;
   final Map<String, List<Map<String, dynamic>>> pages = {};
   final List<String> pushCalls = [];
   final List<String> pullCalls = [];
@@ -36,10 +41,23 @@ class FakeSyncApiClient implements SyncApiClient {
     pullCalls.add(entityType);
     if (pullError != null) throw pullError!;
     final queue = pages[entityType];
-    if (queue == null || queue.isEmpty) {
-      return {'records': [], 'tombstones': [], 'nextCursor': sinceCursor, 'hasMore': false};
-    }
+    if (queue == null || queue.isEmpty) return server.pull(entityType, sinceCursor, limit: limit);
     return queue.removeAt(0);
+  }
+
+  /// Set to answer with something else than what [server] has.
+  List<Map<String, dynamic>>? removed;
+  final List<String> restored = [];
+  Object? restoreError;
+
+  @override
+  Future<List<Map<String, dynamic>>> removedAccounts() async => removed ?? server.removedAccounts();
+
+  @override
+  Future<void> restoreAccount(String serverId) async {
+    if (restoreError != null) throw restoreError!;
+    restored.add(serverId);
+    server.restoreAccount(serverId);
   }
 
   @override

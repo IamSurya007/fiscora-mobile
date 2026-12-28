@@ -14,8 +14,9 @@ abstract interface class IAccountRepository {
   /// Add a new account.
   Future<void> addAccount(Account account);
 
-  /// Update account details.
-  Future<void> updateAccount(Account account);
+  /// Update account details. The balance in [account] is ignored; pass
+  /// [balance] to set it in the same change.
+  Future<void> updateAccount(Account account, {double? balance});
 
   /// Set explicit manual current balance override on an account.
   Future<void> updateAccountBalance(String id, double newBalance);

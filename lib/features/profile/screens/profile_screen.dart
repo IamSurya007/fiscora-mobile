@@ -2,30 +2,34 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
-import 'package:permission_handler/permission_handler.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:permission_handler/permission_handler.dart';
+
 import '../../../core/constants/app_colors.dart';
-import '../../../core/constants/app_text_styles.dart';
 import '../../../core/constants/app_spacing.dart';
+import '../../../core/constants/app_text_styles.dart';
+import '../../../core/constants/app_theme.dart';
 import '../../../core/providers/repository_providers.dart';
 import '../../../core/services/excel_export_service.dart';
 import '../../../core/services/privacy_service.dart';
 import '../../../core/services/sms_parser_service.dart';
-import '../../../features/expenses/services/expense_providers.dart';
-import '../../../features/loans/services/loan_providers.dart';
-import '../../../features/investments/services/investment_providers.dart';
+import '../../../core/sync/sync_engine.dart';
+import '../../../core/widgets/app_dialogs.dart';
+import '../../../core/widgets/app_fields.dart';
+import '../../../core/widgets/app_row.dart';
+import '../../../core/widgets/section_card.dart';
 import '../../../splash_screen.dart';
-import '../../auth/presentation/screens/conflict_resolution_screen.dart';
+import '../../business/business_pnl_screen.dart';
+import '../../business_card/business_card_screen.dart';
 import '../../categories/screens/manage_categories_screen.dart';
 import '../../categories/screens/merchant_rules_screen.dart';
-import '../../business/business_pnl_screen.dart';
-import '../../tax/tax_screen.dart';
 import '../../customers/customers_screen.dart';
-import '../../business_card/business_card_screen.dart';
-import '../../../core/sync/sync_engine.dart';
-import 'package:fiscora/core/utils/money.dart';
-import 'package:fiscora/core/widgets/amount_text.dart';
-import 'package:fiscora/core/services/amount_privacy.dart';
+import '../../expenses/services/expense_providers.dart';
+import '../../expenses/services/pending_deletes.dart';
+import '../../investments/services/investment_providers.dart';
+import '../../loans/services/loan_providers.dart';
+import '../../tax/tax_screen.dart';
+import '../widgets/sync_status_card.dart';
 
 class ProfileScreen extends ConsumerStatefulWidget {
   final User user;
@@ -40,9 +44,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> with WidgetsBindi
   bool _smsGranted = false;
   bool _notificationAccess = false;
   final _captureService = SmsParserService();
-  String _appVersion = 'v1.0.3';
-  // Rejected/failed changes and conflicts: shown as a badge on "Sync & Conflicts".
-  late final Stream<int> _syncIssues = SyncEngine.instance.watchSyncIssueCount();
+  String _appVersion = '';
 
   @override
   void initState() {
@@ -58,11 +60,11 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> with WidgetsBindi
       final info = await PackageInfo.fromPlatform();
       if (mounted) {
         setState(() {
-          _appVersion = 'v${info.version} (Build ${info.buildNumber})';
+          _appVersion = 'Fiscora ${info.version} (${info.buildNumber})';
         });
       }
     } catch (_) {
-      // Fallback to default
+      // Then there is no version line.
     }
   }
 
@@ -91,10 +93,9 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> with WidgetsBindi
   Future<void> _handleNotificationCapture() async {
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(_notificationAccess ? 'Turn off UPI app capture?' : 'Capture UPI app payments'),
-        content: Text(
-          _notificationAccess
+      builder: (ctx) => AppDialog(
+        title: _notificationAccess ? 'Turn off UPI app capture?' : 'Capture UPI app payments',
+        message: _notificationAccess
               ? 'Fiscora will stop reading payment notifications. Turn off Fiscora on the next screen.'
               : 'From January 2027 many banks no longer send an SMS for payments of ₹500 or less. '
                   'Fiscora can record those from the payment notifications of Google Pay, PhonePe, Paytm, '
@@ -103,9 +104,8 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> with WidgetsBindi
                   'the payee and the time, never the notification text, and ignores every other app. '
                   'Captured payments wait in your review inbox.\n\n'
                   'On the next screen, allow Notification access for Fiscora. You can turn it off there at any time.',
-        ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Not now')),
+          OutlinedButton(autofocus: true, onPressed: () => Navigator.pop(ctx, false), child: const Text('Not now')),
           FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Open settings')),
         ],
       ),
@@ -113,9 +113,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> with WidgetsBindi
     if (ok != true) return;
     final opened = await _captureService.openNotificationAccessSettings();
     if (!opened && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text('Open Settings → Notifications → Notification access, then allow Fiscora.'),
-      ));
+      showAppToast(context, 'Open Settings, Notifications, Notification access, then allow Fiscora.');
     }
   }
 
@@ -126,55 +124,38 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> with WidgetsBindi
     }
   }
 
-  Future<void> _handleExport(BuildContext context) async {
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Generating Excel report…'),
-        duration: Duration(seconds: 2),
-        behavior: SnackBarBehavior.floating,
-      ),
-    );
+  /// Android decides about SMS access, so both on and off go there.
+  Future<void> _handleSmsCapture() async {
+    await openAppSettings();
+    await _checkSmsPermission();
+  }
+
+  Future<void> _handleExport() async {
+    showAppToast(context, 'Preparing your Excel file');
     try {
-      final expenses = ref.read(expensesStreamProvider).valueOrNull ?? [];
-      final loans = ref.read(loansStreamProvider).valueOrNull ?? [];
-      final investments = ref.read(investmentsStreamProvider).valueOrNull ?? [];
       await ExcelExportService.exportDataToExcel(
-        expenses: expenses,
-        loans: loans,
-        investments: investments,
+        expenses: ref.read(expensesStreamProvider).valueOrNull ?? [],
+        loans: ref.read(loansStreamProvider).valueOrNull ?? [],
+        investments: ref.read(investmentsStreamProvider).valueOrNull ?? [],
       );
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Export failed: $e'),
-            backgroundColor: AppColors.expenseRed,
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
-      }
+      debugPrint('Excel export failed: $e');
+      _say("Couldn't make the Excel file. Try again.");
     }
   }
 
   PrivacyService get _privacy => PrivacyService(ref.read(syncApiClientProvider));
 
-  void _snack(String message, {bool error = false}) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(message),
-        backgroundColor: error ? AppColors.expenseRed : null,
-        behavior: SnackBarBehavior.floating,
-      ),
-    );
+  void _say(String message) {
+    if (mounted) showAppToast(context, message);
   }
 
   Future<void> _handleDownloadMyData() async {
-    _snack('Preparing your data…');
+    _say('Preparing your data');
     try {
       await _privacy.exportMyData();
     } catch (e) {
-      _snack('Could not download your data. Check your connection and try again.', error: true);
+      _say("Couldn't download your data. Check your connection and try again.");
     }
   }
 
@@ -190,42 +171,30 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> with WidgetsBindi
     final name = contact?.name;
     await showDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Privacy & grievances'),
-        content: Text(
-          email == null
-              ? 'Could not load the grievance contact. Check your connection and try again.'
+      builder: (ctx) => AppDialog(
+        title: 'Privacy and grievances',
+        message: email == null
+              ? "Couldn't load the grievance contact. Check your connection and try again."
               : 'For questions or complaints about how Fiscora handles your personal data, '
                   'contact our Grievance Officer${name != null ? ', $name' : ''}, at $email.\n\n'
                   'You can also download or delete all your data from this screen.',
-        ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+          OutlinedButton(autofocus: true, onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
         ],
       ),
     );
   }
 
   Future<void> _handleDeleteAccount() async {
-    final first = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Delete your account?'),
-        content: const Text(
-          'This permanently deletes your Fiscora account and all your accounts, transactions, '
-          'budgets, loans, investments, categories and chats. It cannot be undone.\n\n'
+    final first = await confirmDialog(
+      context,
+      title: 'Delete your account?',
+      message: 'This permanently deletes your Fiscora account and all your accounts, transactions, '
+          "budgets, loans, investments, categories and chats. It can't be undone.\n\n"
           'Download your data first if you want a copy.',
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Continue', style: TextStyle(color: AppColors.expenseRed)),
-          ),
-        ],
-      ),
+      confirmLabel: 'Continue',
     );
-    if (first != true || !mounted) return;
+    if (!first || !mounted) return;
 
     final confirmed = await showDialog<bool>(
       context: context,
@@ -234,13 +203,13 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> with WidgetsBindi
     if (confirmed != true || !mounted) return;
 
     // Stop sync so a pending upload can't recreate data after the delete.
-    _snack('Deleting your account…');
+    _say('Deleting your account');
     await SyncEngine.instance.suspend().timeout(const Duration(seconds: 10), onTimeout: () {});
     try {
       await _privacy.deleteAccount();
     } catch (e) {
       SyncEngine.instance.resume();
-      _snack('Could not delete your account. Check your connection and try again.', error: true);
+      _say("Couldn't delete your account. Check your connection and try again.");
       return;
     }
     await signOutAndClearLocalData(ref);
@@ -258,6 +227,8 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> with WidgetsBindi
   /// try. Usually there are none and this returns at once. Returns false if
   /// the user chose to stay signed in.
   Future<bool> _uploadPendingChanges() async {
+    // A delete that could still be undone was meant: it goes up with the rest.
+    if (!await ref.read(pendingDeletesProvider.notifier).commit() || !mounted) return false;
     if (await _pendingChanges() == 0) return true;
     if (!mounted) return false;
 
@@ -267,15 +238,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> with WidgetsBindi
       barrierDismissible: false,
       builder: (_) => const PopScope(
         canPop: false,
-        child: AlertDialog(
-          content: Row(
-            children: [
-              SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.5)),
-              SizedBox(width: 16),
-              Expanded(child: Text('Saving your last changes…')),
-            ],
-          ),
-        ),
+        child: AppDialog(title: 'Saving your last changes', actions: [], child: LinearProgressIndicator()),
       ),
     );
     try {
@@ -288,535 +251,174 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> with WidgetsBindi
     final pending = await _pendingChanges();
     if (pending == 0) return true;
     if (!mounted) return false;
-    final discard = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Unsynced changes'),
-        content: Text(
-          '$pending change${pending == 1 ? '' : 's'} could not be uploaded yet '
-          '(are you offline?). Signing out now will lose ${pending == 1 ? 'it' : 'them'}.',
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Stay signed in')),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Sign out anyway', style: TextStyle(color: AppColors.expenseRed)),
-          ),
-        ],
-      ),
+    return confirmDialog(
+      context,
+      title: 'Sign out and lose changes?',
+      message: "$pending change${pending == 1 ? '' : 's'} ${pending == 1 ? 'is' : 'are'} not saved to your account yet. "
+          'Check the sync card at the top of Profile. '
+          'Signing out now loses ${pending == 1 ? 'it' : 'them'}.',
+      confirmLabel: 'Sign out anyway',
+      cancelLabel: 'Stay signed in',
     );
-    return discard == true;
   }
 
-  Future<void> _showSignOutDialog(BuildContext context) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: AppColors.cardSurface,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(20),
-        ),
-        title: Text(
-          'Sign Out',
-          style: AppTextStyles.h2.copyWith(color: AppColors.primaryNavy),
-        ),
-        content: Text(
-          'Are you sure you want to sign out of Fiscora?',
-          style: AppTextStyles.caption.copyWith(
-            color: AppColors.primaryNavy,
-            fontSize: 14,
-          ),
-        ),
-        actionsPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: Text(
-              'Cancel',
-              style: AppTextStyles.label.copyWith(color: AppColors.mutedText),
-            ),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.expenseRed,
-              foregroundColor: Colors.white,
-              elevation: 0,
-              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(10),
-              ),
-            ),
-            child: Text(
-              'Sign Out',
-              style: AppTextStyles.label.copyWith(
-                color: Colors.white,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-          ),
-        ],
-      ),
+  Future<void> _signOut() async {
+    final confirmed = await confirmDialog(
+      context,
+      title: 'Sign out of Fiscora?',
+      message: 'Your data stays in your account. The copy on this phone is removed.',
+      confirmLabel: 'Sign out',
     );
-
-    if (confirmed != true) return;
+    if (!confirmed || !mounted) return;
 
     if (!await _uploadPendingChanges() || !mounted) return;
     await signOutAndClearLocalData(ref);
   }
 
+  void _open(Widget page) => Navigator.push(context, MaterialPageRoute(builder: (_) => page));
+
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(title: const Text('Profile')),
+        body: Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: AppSpacing.maxContentWidth),
+            child: ListView(
+              padding: EdgeInsets.only(top: 4, bottom: 24 + MediaQuery.paddingOf(context).bottom),
+              children: [
+                _header(),
+                const SizedBox(height: AppSpacing.cardGap),
+                const SyncStatusCard(),
+                _group('Automatic capture', [
+                  _item(Icons.sms_outlined, 'Bank SMS', _handleSmsCapture, on: _smsGranted),
+                  _item(Icons.notifications_outlined, 'UPI app payments', _handleNotificationCapture, on: _notificationAccess),
+                ]),
+                _group('Organise', [
+                  _item(Icons.category_outlined, 'Categories', () => _open(const ManageCategoriesScreen())),
+                  _item(Icons.rule_outlined, 'Merchant rules', () => _open(const MerchantRulesScreen())),
+                ]),
+                _group('Business', [
+                  _item(Icons.storefront_outlined, 'Profit and loss', () => _open(const BusinessPnlScreen())),
+                  _item(Icons.people_outlined, 'Customers', () => _open(const CustomersScreen())),
+                  _item(Icons.calculate_outlined, 'Tax', () => _open(const TaxScreen())),
+                  _item(Icons.contact_page_outlined, 'Business card', () => _open(const BusinessCardScreen())),
+                ]),
+                _group('Your data', [
+                  _item(Icons.table_chart_outlined, 'Export to Excel', _handleExport),
+                  _item(Icons.download_outlined, 'Download my data', _handleDownloadMyData),
+                  _item(Icons.support_agent_outlined, 'Privacy and grievances', _showGrievanceContact),
+                ]),
+                const SizedBox(height: 16),
+                AppCard(child: _item(Icons.logout_outlined, 'Sign out', _signOut, chevron: false)),
+                const SizedBox(height: 16),
+                Center(
+                  child: TextButton(
+                    style: dangerTextButton,
+                    onPressed: _handleDeleteAccount,
+                    child: const Text('Delete my account'),
+                  ),
+                ),
+                if (_appVersion.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(_appVersion, style: AppTextStyles.caption, textAlign: TextAlign.center),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      );
+
+  Widget _header() {
     final user = widget.user;
-    final firstName = (user.displayName ?? 'User').split(' ').first;
-    final fmt = const MoneyFormat();
-
-    final income = ref.watch(monthlyIncomeProvider);
-    final spends = ref.watch(monthlyExpensesProvider);
-    final txCount = ref.watch(monthlyTransactionCountProvider);
-    final now = DateTime.now();
-    final month = DateFormat('MMMM').format(now);
-
-    // Member since: use creationTime if available
-    final memberSince = user.metadata.creationTime != null
-        ? DateFormat('MMM yyyy').format(user.metadata.creationTime!)
-        : null;
-
-    return Scaffold(
-      backgroundColor: AppColors.pageBackground,
-      body: CustomScrollView(
-        slivers: [
-          // ── Header ──────────────────────────────────────────────────
-          SliverToBoxAdapter(
-            child: SafeArea(
-              bottom: false,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(
-                  AppSpacing.screenPadding,
-                  AppSpacing.lg,
-                  AppSpacing.screenPadding,
-                  AppSpacing.md,
-                ),
-                child: Text('Profile', style: AppTextStyles.h1),
-              ),
-            ),
-          ),
-
-          // ── Avatar + Name card ───────────────────────────────────────
-          SliverToBoxAdapter(
-            child: Container(
-              margin: const EdgeInsets.symmetric(horizontal: AppSpacing.screenPadding),
-              padding: const EdgeInsets.all(AppSpacing.lg),
-              decoration: BoxDecoration(
-                color: AppColors.primaryNavy,
-                borderRadius: BorderRadius.circular(AppSpacing.cardRadius),
-              ),
-              child: Row(
-                children: [
-                  CircleAvatar(
-                    radius: 30,
-                    backgroundColor: Colors.white.withValues(alpha: 0.15),
-                    backgroundImage: user.photoURL != null
-                        ? NetworkImage(user.photoURL!)
-                        : null,
-                    child: user.photoURL == null
-                        ? Text(
-                            firstName.isNotEmpty ? firstName[0].toUpperCase() : 'U',
-                            style: AppTextStyles.h1.copyWith(color: Colors.white),
-                          )
-                        : null,
-                  ),
-                  const SizedBox(width: AppSpacing.md),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          user.displayName ?? 'User',
-                          style: AppTextStyles.h2.copyWith(color: Colors.white),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          user.email ?? '',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppTextStyles.caption.copyWith(
-                            color: Colors.white.withValues(alpha: 0.65),
-                          ),
-                        ),
-                        if (memberSince != null) ...[
-                          const SizedBox(height: 2),
-                          Text(
-                            'Member since $memberSince',
-                            style: AppTextStyles.caption.copyWith(
-                              color: Colors.white.withValues(alpha: 0.45),
-                              fontSize: 11,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-
-          const SliverToBoxAdapter(child: SizedBox(height: AppSpacing.lg)),
-
-          // ── This Month summary ───────────────────────────────────────
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.screenPadding),
-              child: Text(
-                '$month at a glance',
-                style: AppTextStyles.label.copyWith(
-                  color: AppColors.mutedText,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.4,
+    final name = (user.displayName ?? '').trim();
+    final shown = name.isEmpty ? 'Your account' : name;
+    final photo = user.photoURL;
+    final since = user.metadata.creationTime;
+    return AppCard(
+      padding: const EdgeInsets.all(AppSpacing.cardPadding),
+      child: MergeSemantics(
+        child: Row(
+          children: [
+            ExcludeSemantics(
+              child: CircleAvatar(
+                radius: 28,
+                backgroundColor: AppColors.inputFill,
+                // Over the initial, which stays when the picture can't load.
+                foregroundImage: photo == null ? null : NetworkImage(photo),
+                onForegroundImageError: photo == null ? null : (_, _) {},
+                child: Text(
+                  initialOf(name.isEmpty ? (user.email ?? '') : name),
+                  textScaler: TextScaler.noScaling,
+                  style: AppTextStyles.h1.copyWith(color: AppColors.textSecondary),
                 ),
               ),
             ),
-          ),
-          const SliverToBoxAdapter(child: SizedBox(height: AppSpacing.sm)),
-
-          SliverToBoxAdapter(
-            child: Container(
-              margin: const EdgeInsets.symmetric(horizontal: AppSpacing.screenPadding),
-              padding: const EdgeInsets.all(AppSpacing.md),
-              decoration: BoxDecoration(
-                color: AppColors.cardSurface,
-                borderRadius: BorderRadius.circular(AppSpacing.cardRadius),
-                border: Border.all(color: AppColors.borderLight),
-              ),
-              child: Row(
-                children: [
-                  _SummaryStat(
-                    icon: Icons.arrow_downward_rounded,
-                    iconColor: AppColors.incomeGreen,
-                    label: 'Income',
-                    value: income > 0 ? maskAmount(ref.watch(hideAmountsProvider), '₹${fmt.format(income)}') : '—',
-                  ),
-                  _divider(),
-                  _SummaryStat(
-                    icon: Icons.arrow_upward_rounded,
-                    iconColor: AppColors.expenseRed,
-                    label: 'Spent',
-                    value: spends > 0 ? maskAmount(ref.watch(hideAmountsProvider), '₹${fmt.format(spends)}') : '—',
-                  ),
-                  _divider(),
-                  _SummaryStat(
-                    icon: Icons.receipt_long_rounded,
-                    iconColor: AppColors.accent,
-                    label: 'Transactions',
-                    value: '$txCount',
-                  ),
-                ],
-              ),
-            ),
-          ),
-
-          const SliverToBoxAdapter(child: SizedBox(height: AppSpacing.lg)),
-
-          // ── Settings section ─────────────────────────────────────────
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.screenPadding),
-              child: Text(
-                'Settings',
-                style: AppTextStyles.label.copyWith(
-                  color: AppColors.mutedText,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.4,
-                ),
-              ),
-            ),
-          ),
-          const SliverToBoxAdapter(child: SizedBox(height: AppSpacing.sm)),
-
-          SliverToBoxAdapter(
-            child: Container(
-              margin: const EdgeInsets.symmetric(horizontal: AppSpacing.screenPadding),
-              decoration: BoxDecoration(
-                color: AppColors.cardSurface,
-                borderRadius: BorderRadius.circular(AppSpacing.cardRadius),
-                border: Border.all(color: AppColors.borderLight),
-              ),
+            const SizedBox(width: 16),
+            Expanded(
               child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  _MenuItem(
-                    icon: Icons.sms_rounded,
-                    label: 'SMS Auto-Capture',
-                    sublabel: _smsGranted ? 'Active — transactions captured automatically' : 'Tap to grant SMS permission',
-                    trailing: _StatusBadge(on: _smsGranted),
-                    onTap: () async {
-                      if (!_smsGranted) {
-                        await openAppSettings();
-                        await _checkSmsPermission();
-                      }
-                    },
-                  ),
-                  const Divider(height: 1, color: AppColors.borderLight),
-                  _MenuItem(
-                    icon: Icons.notifications_active_rounded,
-                    label: 'UPI App Capture',
-                    sublabel: _notificationAccess
-                        ? 'Active — small UPI payments captured from app notifications'
-                        : 'Catch payments under ₹500 that banks no longer SMS',
-                    trailing: _StatusBadge(on: _notificationAccess),
-                    onTap: _handleNotificationCapture,
-                  ),
-                  const Divider(height: 1, color: AppColors.borderLight),
-                  _MenuItem(
-                    icon: Icons.category_rounded,
-                    label: 'Categories',
-                    sublabel: 'Add, rename, recolour or hide categories',
-                    onTap: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(builder: (_) => const ManageCategoriesScreen()),
-                      );
-                    },
-                  ),
-                  const Divider(height: 1, color: AppColors.borderLight),
-                  _MenuItem(
-                    icon: Icons.rule_rounded,
-                    label: 'Merchant rules',
-                    sublabel: 'See and change how merchants are categorised',
-                    onTap: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(builder: (_) => const MerchantRulesScreen()),
-                      );
-                    },
-                  ),
-                  const Divider(height: 1, color: AppColors.borderLight),
-                  _MenuItem(
-                    icon: Icons.storefront_rounded,
-                    label: 'Business',
-                    sublabel: 'Profit & loss, owner draws and what the business owes you',
-                    onTap: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(builder: (_) => const BusinessPnlScreen()),
-                      );
-                    },
-                  ),
-                  const Divider(height: 1, color: AppColors.borderLight),
-                  _MenuItem(
-                    icon: Icons.contact_page_rounded,
-                    label: 'Business card',
-                    sublabel: 'Share your contact details by QR code or link',
-                    onTap: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(builder: (_) => const BusinessCardScreen()),
-                      );
-                    },
-                  ),
-                  const Divider(height: 1, color: AppColors.borderLight),
-                  _MenuItem(
-                    icon: Icons.calculate_rounded,
-                    label: 'Tax',
-                    sublabel: 'Business receipts, limits and advance tax (estimates)',
-                    onTap: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(builder: (_) => const TaxScreen()),
-                      );
-                    },
-                  ),
-                  const Divider(height: 1, color: AppColors.borderLight),
-                  _MenuItem(
-                    icon: Icons.people_alt_rounded,
-                    label: 'Customers',
-                    sublabel: 'Udhaar ledger and payment reminders',
-                    onTap: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(builder: (_) => const CustomersScreen()),
-                      );
-                    },
-                  ),
-                  const Divider(height: 1, color: AppColors.borderLight),
-                  _MenuItem(
-                    icon: Icons.table_chart_rounded,
-                    label: 'Export to Excel',
-                    sublabel: 'Download all expenses, loans & investments',
-                    onTap: () => _handleExport(context),
-                  ),
-                  const Divider(height: 1, color: AppColors.borderLight),
-                  StreamBuilder<int>(
-                    stream: _syncIssues,
-                    builder: (context, snap) {
-                      final issues = snap.data ?? 0;
-                      return _MenuItem(
-                        icon: Icons.sync_problem_rounded,
-                        label: 'Sync & Conflicts',
-                        sublabel: issues == 0
-                            ? 'View and resolve sync conflicts'
-                            : '$issues item${issues == 1 ? '' : 's'} not synced — tap to review',
-                        trailing: issues == 0
-                            ? null
-                            : Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                                decoration: BoxDecoration(
-                                  color: AppColors.expenseRed,
-                                  borderRadius: BorderRadius.circular(10),
-                                ),
-                                child: Text(
-                                  '$issues',
-                                  style: AppTextStyles.caption.copyWith(
-                                    color: Colors.white,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                              ),
-                        onTap: () {
-                          Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (context) => const ConflictResolutionScreen(),
-                            ),
-                          );
-                        },
-                      );
-                    },
-                  ),
+                  Text(shown, style: AppTextStyles.h2, maxLines: 2, overflow: TextOverflow.ellipsis),
+                  if ((user.email ?? '').isNotEmpty)
+                    Text(user.email!, style: AppTextStyles.label, maxLines: 1, overflow: TextOverflow.ellipsis),
+                  if (since != null)
+                    Text('Member since ${DateFormat('MMM yyyy').format(since)}', style: AppTextStyles.caption),
                 ],
               ),
             ),
-          ),
-
-          const SliverToBoxAdapter(child: SizedBox(height: AppSpacing.lg)),
-
-          // ── Privacy ──────────────────────────────────────────────────
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.screenPadding),
-              child: Text(
-                'Privacy',
-                style: AppTextStyles.label.copyWith(
-                  color: AppColors.mutedText,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.4,
-                ),
-              ),
-            ),
-          ),
-          const SliverToBoxAdapter(child: SizedBox(height: AppSpacing.sm)),
-
-          SliverToBoxAdapter(
-            child: Container(
-              margin: const EdgeInsets.symmetric(horizontal: AppSpacing.screenPadding),
-              decoration: BoxDecoration(
-                color: AppColors.cardSurface,
-                borderRadius: BorderRadius.circular(AppSpacing.cardRadius),
-                border: Border.all(color: AppColors.borderLight),
-              ),
-              child: Column(
-                children: [
-                  _MenuItem(
-                    icon: Icons.download_rounded,
-                    label: 'Download my data',
-                    sublabel: 'Everything Fiscora stores about you, as JSON',
-                    onTap: _handleDownloadMyData,
-                  ),
-                  const Divider(height: 1, color: AppColors.borderLight),
-                  _MenuItem(
-                    icon: Icons.support_agent_rounded,
-                    label: 'Privacy & grievances',
-                    sublabel: 'Contact our Grievance Officer',
-                    onTap: _showGrievanceContact,
-                  ),
-                  const Divider(height: 1, color: AppColors.borderLight),
-                  _MenuItem(
-                    icon: Icons.delete_forever_rounded,
-                    label: 'Delete my account',
-                    sublabel: 'Permanently delete your account and data',
-                    onTap: _handleDeleteAccount,
-                  ),
-                ],
-              ),
-            ),
-          ),
-
-          const SliverToBoxAdapter(child: SizedBox(height: AppSpacing.lg)),
-
-          // ── App Info ─────────────────────────────────────────────────
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.screenPadding),
-              child: Text(
-                'App info',
-                style: AppTextStyles.label.copyWith(
-                  color: AppColors.mutedText,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.4,
-                ),
-              ),
-            ),
-          ),
-          const SliverToBoxAdapter(child: SizedBox(height: AppSpacing.sm)),
-
-          SliverToBoxAdapter(
-            child: Container(
-              margin: const EdgeInsets.symmetric(horizontal: AppSpacing.screenPadding),
-              decoration: BoxDecoration(
-                color: AppColors.cardSurface,
-                borderRadius: BorderRadius.circular(AppSpacing.cardRadius),
-                border: Border.all(color: AppColors.borderLight),
-              ),
-              child: _MenuItem(
-                icon: Icons.info_outline_rounded,
-                label: 'About Fiscora',
-                sublabel: _appVersion,
-                onTap: () {},
-              ),
-            ),
-          ),
-
-          const SliverToBoxAdapter(child: SizedBox(height: AppSpacing.lg)),
-
-          // ── Sign out ─────────────────────────────────────────────────
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.screenPadding),
-              child: SizedBox(
-                width: double.infinity,
-                height: 54,
-                child: OutlinedButton.icon(
-                  icon: const Icon(Icons.logout_rounded, color: AppColors.expenseRed),
-                  label: Text(
-                    'Sign Out',
-                    style: AppTextStyles.buttonText.copyWith(color: AppColors.expenseRed),
-                  ),
-                  onPressed: () => _showSignOutDialog(context),
-                  style: OutlinedButton.styleFrom(
-                    side: const BorderSide(color: AppColors.expenseRed, width: 1),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(AppSpacing.cardRadius),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-
-          const SliverToBoxAdapter(child: SizedBox(height: 120)),
-        ],
+          ],
+        ),
       ),
     );
   }
 
-  Widget _divider() => Container(
-        width: 1,
-        height: 36,
-        color: AppColors.borderLight,
-        margin: const EdgeInsets.symmetric(horizontal: 8),
+  Widget _group(String title, List<Widget> rows) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          GroupTitle(title),
+          AppCard(child: CardRows(indent: 46, children: rows)),
+        ],
       );
+
+  /// [on] is for what Android decides: "On", or "Set up" as a link.
+  Widget _item(IconData icon, String label, VoidCallback onTap, {bool? on, bool chevron = true}) {
+    final value = on == null ? null : (on ? 'On' : 'Set up');
+    return Semantics(
+      button: true,
+      label: value == null ? label : '$label, $value',
+      excludeSemantics: true,
+      onTap: onTap,
+      child: InkWell(
+        onTap: onTap,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 48),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 12, 4),
+            child: Row(
+              children: [
+                Icon(icon, size: 18, color: AppColors.textSecondary),
+                const SizedBox(width: AppSpacing.gap),
+                Expanded(child: Text(label, style: AppTextStyles.bodyMedium)),
+                if (value != null) ...[
+                  const SizedBox(width: 8),
+                  Text(
+                    value,
+                    style: on! ? AppTextStyles.label : AppTextStyles.labelMedium.copyWith(color: AppColors.linkText),
+                  ),
+                ],
+                if (chevron) ...[
+                  const SizedBox(width: 4),
+                  const Icon(Icons.chevron_right_outlined, size: 18, color: AppColors.textSecondary),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 /// Second confirmation for account deletion: the user must type DELETE.
@@ -839,141 +441,23 @@ class _TypeDeleteDialogState extends State<_TypeDeleteDialog> {
   @override
   Widget build(BuildContext context) {
     final ok = _controller.text.trim() == 'DELETE';
-    return AlertDialog(
-      title: const Text('Type DELETE to confirm'),
-      content: TextField(
-        controller: _controller,
-        autofocus: true,
-        textCapitalization: TextCapitalization.characters,
-        decoration: const InputDecoration(hintText: 'DELETE'),
-        onChanged: (_) => setState(() {}),
-      ),
+    return AppDialog(
+      title: 'Type DELETE to confirm',
       actions: [
-        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-        TextButton(
+        OutlinedButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+        FilledButton(
+          style: ok ? dangerButton : null,
           onPressed: ok ? () => Navigator.pop(context, true) : null,
-          child: Text('Delete permanently', style: TextStyle(color: ok ? AppColors.expenseRed : null)),
+          child: const Text('Delete permanently'),
         ),
       ],
-    );
-  }
-}
-
-class _SummaryStat extends StatelessWidget {
-  final IconData icon;
-  final Color iconColor;
-  final String label;
-  final String value;
-
-  const _SummaryStat({
-    required this.icon,
-    required this.iconColor,
-    required this.label,
-    required this.value,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Expanded(
-      child: Column(
-        children: [
-          Container(
-            width: 36,
-            height: 36,
-            decoration: BoxDecoration(
-              color: iconColor.withValues(alpha: 0.1),
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Icon(icon, size: 18, color: iconColor),
-          ),
-          const SizedBox(height: 6),
-          AmountText(
-            value,
-            alignment: Alignment.center,
-            style: AppTextStyles.h3.copyWith(fontSize: 15),
-          ),
-          AmountText(
-            label,
-            alignment: Alignment.center,
-            style: AppTextStyles.caption.copyWith(fontSize: 11),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _StatusBadge extends StatelessWidget {
-  final bool on;
-  const _StatusBadge({required this.on});
-
-  @override
-  Widget build(BuildContext context) {
-    final color = on ? AppColors.incomeGreen : AppColors.expenseRed;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: on ? 0.12 : 0.1),
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Text(
-        on ? 'ON' : 'OFF',
-        style: AppTextStyles.caption.copyWith(color: color, fontWeight: FontWeight.w800, fontSize: 11),
-      ),
-    );
-  }
-}
-
-class _MenuItem extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final String sublabel;
-  final VoidCallback onTap;
-  final Widget? trailing;
-
-  const _MenuItem({
-    required this.icon,
-    required this.label,
-    required this.sublabel,
-    required this.onTap,
-    this.trailing,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(AppSpacing.cardRadius),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(
-            horizontal: AppSpacing.cardPadding, vertical: AppSpacing.md),
-        child: Row(
-          children: [
-            Container(
-              width: 40,
-              height: 40,
-              decoration: BoxDecoration(
-                color: AppColors.inputFill,
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Icon(icon, size: 20, color: AppColors.primaryNavy),
-            ),
-            const SizedBox(width: AppSpacing.md),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(label, style: AppTextStyles.h3),
-                  Text(sublabel, style: AppTextStyles.caption),
-                ],
-              ),
-            ),
-            if (trailing != null) trailing!,
-            if (trailing == null)
-              const Icon(Icons.chevron_right_rounded,
-                  color: AppColors.mutedText, size: 20),
-          ],
-        ),
+      child: AppTextField(
+        label: 'Type DELETE',
+        controller: _controller,
+        autofocus: true,
+        capitalization: TextCapitalization.characters,
+        textInputAction: TextInputAction.done,
+        onChanged: (_) => setState(() {}),
       ),
     );
   }

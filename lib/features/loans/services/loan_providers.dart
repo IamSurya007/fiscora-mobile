@@ -19,34 +19,51 @@ final loansGivenTakenProvider =
   );
 });
 
-/// Mutates loans via [ILoanRepository].
+/// Mutates loans via [ILoanRepository]. Each method returns whether it
+/// was saved, so a form can stay open and say so when it wasn't.
 class LoanNotifier extends StateNotifier<AsyncValue<void>> {
   LoanNotifier(this._repo) : super(const AsyncValue.data(null));
 
   final ILoanRepository _repo;
 
-  Future<void> addLoan(Loan loan) async {
+  Future<bool> addLoan(Loan loan) async {
     try {
       await _repo.addLoan(loan);
+      return true;
     } catch (e, st) {
       state = AsyncValue.error(e, st);
+      return false;
     }
   }
 
-  Future<void> updateLoan(Loan loan) async {
+  Future<bool> updateLoan(Loan loan) async {
     try {
       await _repo.updateLoan(loan);
+      return true;
     } catch (e, st) {
       state = AsyncValue.error(e, st);
+      return false;
     }
   }
 
-  Future<void> updateStatus(String id, String status) async {
-    await _repo.updateLoanStatus(id, status);
+  Future<bool> updateStatus(String id, String status) async {
+    try {
+      await _repo.updateLoanStatus(id, status);
+      return true;
+    } catch (e, st) {
+      state = AsyncValue.error(e, st);
+      return false;
+    }
   }
 
-  Future<void> deleteLoan(String id) async {
-    await _repo.deleteLoan(id);
+  Future<bool> deleteLoan(String id) async {
+    try {
+      await _repo.deleteLoan(id);
+      return true;
+    } catch (e, st) {
+      state = AsyncValue.error(e, st);
+      return false;
+    }
   }
 }
 

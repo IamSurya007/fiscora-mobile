@@ -1,5 +1,6 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
+import '../../../core/utils/dates.dart';
 import '../domain/emi.dart';
 
 export '../domain/emi.dart' show LoanRepayment, EmiScheduleRow;
@@ -123,7 +124,7 @@ class Loan {
     double? principal,
     double? total,
     double? interestRate,
-    DateTime? repaymentDate,
+    DateTime? Function()? repaymentDate,
     String? status,
     String? notes,
     DateTime? createdAt,
@@ -141,7 +142,7 @@ class Loan {
       principal: principal ?? this.principal,
       total: total ?? this.total,
       interestRate: interestRate ?? this.interestRate,
-      repaymentDate: repaymentDate ?? this.repaymentDate,
+      repaymentDate: repaymentDate != null ? repaymentDate() : this.repaymentDate,
       status: status ?? this.status,
       notes: notes ?? this.notes,
       createdAt: createdAt ?? this.createdAt,
@@ -187,7 +188,7 @@ class Loan {
 
   /// Still to be repaid (never negative).
   double get outstanding {
-    final left = totalPayable - totalPaid;
+    final left = _round2(totalPayable - totalPaid);
     return left > 0 ? left : 0;
   }
 
@@ -201,28 +202,71 @@ class Loan {
   /// The next instalment not covered by the repayments, or null.
   EmiScheduleRow? get nextEmi => nextDueRow(schedule, totalPaid);
 
+  /// Whether [total] is an agreed amount with interest, typed on the web.
+  bool get hasAgreedTotal => !isEmi && total > principal;
+
+  /// What a loan without EMIs comes to today. The same rule as the web and the
+  /// server: [total] when it is more than [principal], otherwise [principal]
+  /// plus simple interest for each full day since the loan started.
   double get currentTotal {
-    if (status == 'paid') return total;
-    if (interestRate <= 0.0) return principal;
-    final days = DateTime.now().difference(createdAt).inDays;
+    if (total > principal) return total;
+    if (isPaid || interestRate <= 0) return principal;
+    final days = -daysUntil(createdAt);
     if (days <= 0) return principal;
-    return principal * (1.0 + (interestRate / 100.0) * (days / 365.0));
+    return _round2(principal * (1 + interestRate / 100 * days / 365));
   }
 
   /// Next date money is due: the next EMI for EMI loans, else [repaymentDate].
-  DateTime? get nextDueDate => isEmi ? nextEmi?.dueDate : repaymentDate;
-
-  int? get daysRemaining {
-    final due = nextDueDate;
-    if (due == null) return null;
-    return due.difference(DateTime.now()).inDays;
+  DateTime? get nextDueDate {
+    if (!isEmi) return repaymentDate;
+    final next = nextEmi;
+    return next == null ? null : dueInstant(next);
   }
 
+  static DateTime dueInstant(EmiScheduleRow row) => fromIst(row.dueDate.year, row.dueDate.month, row.dueDate.day);
+
+  bool get isPaid => status == 'paid';
+
+  /// Overdue only once the due day itself has passed, in Indian time.
   bool get isOverdue {
     final due = nextDueDate;
-    if (due == null) return false;
-    // An instalment is overdue only after its due day has passed.
-    final cutoff = isEmi ? due.add(const Duration(days: 1)) : due;
-    return DateTime.now().isAfter(cutoff) && status == 'active';
+    return !isPaid && due != null && daysUntil(due) < 0;
+  }
+
+  /// Instalments whose day has passed and that the repayments do not cover.
+  List<EmiScheduleRow> get lateEmis {
+    if (isPaid) return const [];
+    final next = nextEmi;
+    if (next == null) return const [];
+    return [
+      for (final r in schedule)
+        if (r.month >= next.month && daysUntil(dueInstant(r)) < 0) r,
+    ];
+  }
+
+  /// What must be paid so that every instalment up to and including [row] is
+  /// covered. Part payments already made are taken off.
+  double dueUpTo(EmiScheduleRow row) {
+    final due = schedule.where((r) => r.month <= row.month).fold(0.0, (s, r) => s + r.emi);
+    return _round2((due - totalPaid).clamp(0, outstanding));
+  }
+
+  /// Unpaid money due on or before [day], overdue money included.
+  double dueBy(DateTime day) {
+    if (isPaid) return 0;
+    bool isDue(DateTime d) => !istDay(d).isAfter(istDay(day));
+    final rows = schedule;
+    if (rows.isEmpty) return repaymentDate != null && isDue(repaymentDate!) ? outstanding : 0;
+    final last = rows.where((r) => isDue(dueInstant(r))).lastOrNull;
+    return last == null ? 0 : dueUpTo(last);
+  }
+
+  /// What a new repayment most likely is: the rest of the next instalment, or
+  /// everything that is left on a loan without EMIs.
+  double get suggestedRepayment {
+    final next = nextEmi;
+    return next == null ? outstanding : dueUpTo(next);
   }
 }
+
+double _round2(double v) => (v * 100).roundToDouble() / 100;

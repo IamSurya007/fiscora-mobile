@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'core/widgets/app_bottom_nav.dart';
+import 'core/widgets/sync_refresh.dart';
 import 'core/constants/app_colors.dart';
 import 'core/providers/repository_providers.dart';
 import 'core/services/sms_parser_service.dart';
@@ -19,15 +21,18 @@ import 'features/expenses/screens/add_expense_sheet.dart';
 import 'package:firebase_messaging/firebase_messaging.dart' show RemoteNotification;
 import 'core/services/push_service.dart';
 import 'core/services/privacy_service.dart';
-import 'core/utils/money.dart';
+import 'core/services/amount_privacy.dart';
+import 'core/widgets/app_dialogs.dart';
+import 'core/constants/app_motion.dart';
+import 'core/constants/app_spacing.dart';
 
-/// Top-level authenticated shell — holds the floating nav + 5 screens.
+/// Top-level authenticated shell — holds the floating nav + 4 screens.
 /// Nav index → page:
 ///   0 → Home
 ///   1 → Budget/Expenses
 ///   2 → Loans
 ///   3 → Investments
-///   4 → Profile
+/// Profile is a page of its own, opened from the picture on Home.
 ///
 /// Uses [IndexedStack] so every page stays alive in memory.
 /// Tab switching is a pure visibility toggle — zero widget rebuild, zero flash.
@@ -55,10 +60,8 @@ class _AppShellState extends ConsumerState<AppShell>
     // itself when the app is in the background).
     _pushSub = PushService.instance.foregroundMessages.listen((n) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text([n.title, n.body].whereType<String>().join(': ')),
-        behavior: SnackBarBehavior.floating,
-      ));
+      final text = [n.title, n.body].whereType<String>().join(': ');
+      showAppToast(context, maskAmountsIn(ref.read(hideAmountsProvider), text));
     });
   }
 
@@ -130,6 +133,22 @@ class _AppShellState extends ConsumerState<AppShell>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _processPendingTransactions();
+      _syncOnResume();
+    }
+  }
+
+  DateTime _lastResumeSync = DateTime.now();
+
+  /// Changes made on the web only arrive by asking for them, and Android keeps
+  /// the app alive for days, so a sync at launch alone left it out of date.
+  Future<void> _syncOnResume() async {
+    final now = DateTime.now();
+    if (now.difference(_lastResumeSync) < const Duration(seconds: 30)) return;
+    _lastResumeSync = now;
+    try {
+      await syncAndReload(ref);
+    } catch (e) {
+      debugPrint('Sync on resume failed: $e');
     }
   }
 
@@ -154,26 +173,11 @@ class _AppShellState extends ConsumerState<AppShell>
       final saved = await _savePending(pendingList, showToast: false);
 
       if (mounted && saved > 0) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('$saved new transaction${saved == 1 ? '' : 's'} to review'),
-            backgroundColor: AppColors.primaryNavy,
-            behavior: SnackBarBehavior.floating,
-            duration: const Duration(seconds: 5),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
-            ),
-            action: SnackBarAction(
-              label: 'VIEW',
-              textColor: Colors.white,
-              onPressed: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const ReviewInboxScreen()),
-                );
-              },
-            ),
-          ),
+        showAppToast(
+          context,
+          '$saved new transaction${saved == 1 ? '' : 's'} to review',
+          actionLabel: 'View',
+          onAction: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ReviewInboxScreen())),
         );
       }
     } else {
@@ -208,44 +212,55 @@ class _AppShellState extends ConsumerState<AppShell>
     if (expense == null) return false;
 
     if (showToast && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            '${txn.isDebit ? 'Spent' : 'Received'} ${formatInr(txn.amount)} · ${txn.merchant}',
-          ),
-          backgroundColor: AppColors.primaryNavy,
-          behavior: SnackBarBehavior.floating,
-          duration: const Duration(seconds: 5),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-          ),
-          action: SnackBarAction(
-            label: 'UNDO',
-            textColor: Colors.white,
-            onPressed: () async {
-              await ref
-                  .read(expenseNotifierProvider.notifier)
-                  .deleteExpense(expense.id);
-            },
-          ),
-        ),
+      showAppToast(
+        context,
+        '${txn.isDebit ? 'Spent' : 'Received'} ${ref.read(moneyProvider)(txn.amount)}, ${txn.merchant}',
+        actionLabel: 'Undo',
+        onAction: () => ref.read(expenseNotifierProvider.notifier).deleteExpense(expense.id),
       );
     }
     return true;
   }
 
   void _handleNavTap(int index) {
-    setState(() => _currentIndex = index);
+    setState(() {
+      _currentIndex = index;
+      _showAdd = true;
+    });
+  }
+
+  /// The add button leaves while the list scrolls down, so it never covers the
+  /// row being read, and is back on the way up and at the end.
+  bool _showAdd = true;
+
+  bool _onScroll(ScrollNotification n) {
+    final m = n.metrics;
+    if (m.axis != Axis.vertical || m.maxScrollExtent <= 0) return false;
+    bool? show;
+    if (m.extentAfter < 4 || m.extentBefore <= 0) {
+      show = true;
+    } else if (n is UserScrollNotification) {
+      if (n.direction == ScrollDirection.reverse) show = false;
+      if (n.direction == ScrollDirection.forward) show = true;
+    }
+    if (show != null && show != _showAdd) setState(() => _showAdd = show!);
+    return false;
   }
 
   @override
   Widget build(BuildContext context) {
+    // A detail sheet, also one on a page above this, asks for a list.
+    ref.listen(transactionsRequestProvider, (_, request) {
+      if (request == null) return;
+      Navigator.popUntil(context, (route) => route.isFirst);
+      _handleNavTap(1);
+    });
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, result) {
         if (didPop) return;
         if (_currentIndex != 0) {
-          setState(() => _currentIndex = 0);
+          _handleNavTap(0);
         } else {
           SystemNavigator.pop();
         }
@@ -253,43 +268,123 @@ class _AppShellState extends ConsumerState<AppShell>
       child: Scaffold(
         backgroundColor: AppColors.pageBackground,
         extendBody: true,
-        body: IndexedStack(
-          index: _currentIndex,
+        body: Stack(
+          fit: StackFit.expand,
           children: [
-            HomeScreen(
-              user: widget.user,
-              onSeeAll: () => setState(() => _currentIndex = 1),
-              onProfileTap: () => setState(() => _currentIndex = 4),
+            NotificationListener<ScrollNotification>(
+              onNotification: _onScroll,
+              child: IndexedStack(
+                index: _currentIndex,
+                children: [
+                  HomeScreen(
+                    user: widget.user,
+                    onSeeAll: () => _handleNavTap(1),
+                    onProfileTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => ProfileScreen(user: widget.user)),
+                    ),
+                  ),
+                  const ExpensesScreen(initialTab: 1),
+                  const LoansScreen(),
+                  const InvestmentsScreen(),
+                ],
+              ),
             ),
-            const ExpensesScreen(initialTab: 1),
-            const LoansScreen(),
-            const InvestmentsScreen(),
-            ProfileScreen(user: widget.user),
+            // Adding a transaction is the most common action: one tap from
+            // Home and Transactions.
+            BottomEdge(add: _currentIndex <= 1 ? _showAdd : null),
           ],
         ),
-        // Adding a transaction is the most common action: one tap from Home
-        // and Transactions.
-        floatingActionButton: _currentIndex <= 1
-            ? Padding(
-                padding: const EdgeInsets.only(bottom: 72),
-                child: FloatingActionButton(
-                  heroTag: 'add-transaction',
-                  backgroundColor: AppColors.primaryNavy,
-                  foregroundColor: Colors.white,
-                  tooltip: 'Add transaction',
-                  onPressed: () => showModalBottomSheet(
-                    context: context,
-                    isScrollControlled: true,
-                    backgroundColor: Colors.transparent,
-                    builder: (_) => const AddExpenseSheet(),
-                  ),
-                  child: const Icon(Icons.add_rounded),
-                ),
-              )
-            : null,
         bottomNavigationBar: AppBottomNav(
           currentIndex: _currentIndex,
           onTap: _handleNavTap,
+        ),
+      ),
+    );
+  }
+}
+
+/// What floats over the end of the list, above the bottom bar: the page fades
+/// out before it reaches the bar, so no line shows half behind it, and higher
+/// up while the add button is there, so the button never sits on an amount.
+class BottomEdge extends StatelessWidget {
+  /// Whether the add button shows; null on a tab without one.
+  final bool? add;
+  const BottomEdge({super.key, required this.add});
+
+  static const _gap = 12.0;
+  static const _fade = 20.0;
+
+  @override
+  Widget build(BuildContext context) {
+    // The body runs on behind the bar; this is how far the bar reaches up.
+    final bar = MediaQuery.paddingOf(context).bottom;
+    final spare = (MediaQuery.sizeOf(context).width - AppSpacing.maxContentWidth) / 2;
+    return ValueListenableBuilder(
+      valueListenable: toastShowing(ScaffoldMessenger.of(context)),
+      builder: (context, toast, _) {
+        final button = add != null && toast == null && (add! || MediaQuery.accessibleNavigationOf(context));
+        final solid = bar + (button || toast != null ? _gap + AddButton.size : 0);
+        return Stack(
+          children: [
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: IgnorePointer(
+                child: AnimatedContainer(
+                  key: const ValueKey('bottom-fade'),
+                  duration: motion(context, AppMotion.page),
+                  curve: AppMotion.curve,
+                  height: solid + _fade,
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [AppColors.pageBackground.withValues(alpha: 0), AppColors.pageBackground],
+                      stops: [0, _fade / (solid + _fade)],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            if (add != null)
+              Positioned(
+                right: AppSpacing.screenPadding + (spare > 0 ? spare : 0),
+                bottom: bar + _gap,
+                child: AddButton(visible: add! && toast == null),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// The round "Add transaction" button. With a screen reader on it always stays.
+class AddButton extends StatelessWidget {
+  final bool visible;
+  const AddButton({super.key, required this.visible});
+
+  static const size = 48.0;
+
+  @override
+  Widget build(BuildContext context) {
+    final shown = visible || MediaQuery.accessibleNavigationOf(context);
+    return IgnorePointer(
+      ignoring: !shown,
+      child: AnimatedOpacity(
+        opacity: shown ? 1 : 0,
+        duration: motion(context, AppMotion.page),
+        curve: AppMotion.curve,
+        child: SizedBox.square(
+          dimension: size,
+          child: FloatingActionButton(
+            heroTag: 'add-transaction',
+            tooltip: 'Add transaction',
+            onPressed: () => showAddExpenseSheet(context),
+            child: const Icon(Icons.add_outlined),
+          ),
         ),
       ),
     );

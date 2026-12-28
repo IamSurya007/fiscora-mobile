@@ -34,6 +34,11 @@ class ConflictResolver {
     required Map<String, dynamic> localPayload,
     required Map<String, dynamic> remotePayload,
   }) {
+    // The server already has this delete, and the record has since been
+    // restored there: bring it back here too.
+    if (localIsDeleted && !localIsDirty && !remoteIsDeleted && remoteVersion > localVersion) {
+      return ResolutionResult(ConflictResolution.useRemote);
+    }
     // A local delete wins: its queued push removes the server copy too.
     if (localIsDeleted) return ResolutionResult(ConflictResolution.delete);
     // Deleted elsewhere while this device has unsynced edits: let the user

@@ -1,12 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:intl/intl.dart';
 
 import '../../core/constants/app_colors.dart';
 import '../../core/constants/app_spacing.dart';
-import '../../core/constants/app_text_styles.dart';
 import '../../core/providers/repository_providers.dart';
-import 'package:fiscora/core/utils/money.dart';
+import '../../core/services/amount_privacy.dart';
+import '../../core/utils/dates.dart';
+import '../../core/widgets/page_parts.dart';
+import '../../core/widgets/section_card.dart';
 
 /// One expected payment: a detected subscription/recurring charge, a credit
 /// card bill (from the card's due day) or a loan due date.
@@ -21,7 +22,7 @@ class UpcomingBill {
       : kind = j['kind'] as String? ?? 'recurring',
         name = j['name'] as String? ?? '',
         amount = (j['amount'] as num? ?? 0).toDouble(),
-        dueDate = DateTime.parse(j['dueDate'] as String),
+        dueDate = parseDay(j['dueDate'] as String),
         cadence = j['cadence'] as String?;
 }
 
@@ -40,80 +41,82 @@ class UpcomingBillsScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final bills = ref.watch(upcomingBillsProvider);
-    final fmt = const MoneyFormat();
-
-    return Scaffold(
-      backgroundColor: AppColors.pageBackground,
-      appBar: AppBar(
-        title: Text('Upcoming bills', style: AppTextStyles.h2),
-        backgroundColor: AppColors.pageBackground,
-        elevation: 0,
-      ),
+    return PushedPage(
+      title: 'Upcoming bills',
       body: RefreshIndicator(
-        onRefresh: () => ref.refresh(upcomingBillsProvider.future),
+        // A failed refresh is shown by the page itself.
+        onRefresh: () => ref.refresh(upcomingBillsProvider.future).then((_) {}, onError: (_) {}),
         child: bills.when(
-          loading: () => const Center(child: CircularProgressIndicator(color: AppColors.accent)),
-          error: (_, __) => ListView(children: const [
-            Padding(
-              padding: EdgeInsets.all(AppSpacing.xl),
-              child: Text(
-                "Couldn't load bills. Check your connection and pull to refresh.",
-                textAlign: TextAlign.center,
-              ),
+          loading: () => const SkeletonList(),
+          error: (_, __) => ScrollableMessage(
+            child: PageMessage.offline(
+              message: 'Bills are worked out on the server. Check your connection.',
+              onAction: () => ref.invalidate(upcomingBillsProvider),
             ),
-          ]),
-          data: (list) {
-            if (list.isEmpty) {
-              return ListView(children: [
-                Padding(
-                  padding: const EdgeInsets.all(AppSpacing.xl),
-                  child: Text(
-                    'Nothing due in the next 45 days. Subscriptions show up here once Fiscora has seen '
-                    'them a few times; add a due day to your credit cards to see card bills.',
-                    style: AppTextStyles.caption,
-                    textAlign: TextAlign.center,
+          ),
+          data: (list) => list.isEmpty
+              ? const ScrollableMessage(
+                  child: PageMessage(
+                    icon: Icons.event_available_outlined,
+                    title: 'Nothing due',
+                    message: 'No bills in the next 45 days. Subscriptions show up once Fiscora has seen them a few '
+                        'times. Add a due day to a credit card to see its bill.',
                   ),
-                ),
-              ]);
-            }
-            final total = list.fold(0.0, (s, b) => s + b.amount);
-            return ListView(
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(
-                      AppSpacing.screenPadding, AppSpacing.sm, AppSpacing.screenPadding, AppSpacing.md),
-                  child: Text('₹${fmt.format(total)} due in the next 45 days', style: AppTextStyles.h3),
-                ),
-                for (final b in list)
-                  ListTile(
-                    leading: CircleAvatar(
-                      backgroundColor: AppColors.inputFill,
-                      child: Icon(
-                        switch (b.kind) {
-                          'card' => Icons.credit_card_rounded,
-                          'loan' => Icons.handshake_rounded,
-                          _ => Icons.autorenew_rounded,
-                        },
-                        color: AppColors.primaryNavy,
-                      ),
-                    ),
-                    title: Text(b.name, style: AppTextStyles.h3),
-                    subtitle: Text(
-                      [
-                        DateFormat('EEE, d MMM').format(b.dueDate),
-                        if (b.kind == 'card') 'card bill',
-                        if (b.kind == 'loan') 'loan due',
-                        if (b.cadence != null) b.cadence!,
-                      ].join(' · '),
-                      style: AppTextStyles.caption,
-                    ),
-                    trailing: Text('₹${fmt.format(b.amount)}', style: AppTextStyles.labelBold),
-                  ),
-              ],
-            );
-          },
+                )
+              : _content(context, ref.watch(moneyProvider), list),
         ),
       ),
     );
   }
+
+  Widget _content(BuildContext context, Money money, List<UpcomingBill> list) {
+    final overdue = list.where((b) => daysUntil(b.dueDate) < 0).toList();
+    final week = list.where((b) => daysUntil(b.dueDate) >= 0 && daysUntil(b.dueDate) <= 7).toList();
+    final later = list.where((b) => daysUntil(b.dueDate) > 7).toList();
+    return ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      padding: EdgeInsets.only(top: 4, bottom: pageEnd(context)),
+      children: [
+        AppCard(
+          padding: const EdgeInsets.all(AppSpacing.md),
+          child: HeroAmount(
+            label: 'Due in the next 45 days',
+            value: money(list.fold(0.0, (s, b) => s + b.amount)),
+            caption: list.length == 1 ? '1 bill' : '${list.length} bills',
+          ),
+        ),
+        for (final (title, icon, items) in [
+          ('Overdue', Icons.error_outline_outlined, overdue),
+          ('This week', Icons.event_outlined, week),
+          ('Later', Icons.calendar_month_outlined, later),
+        ])
+          if (items.isNotEmpty) ...[
+            const SizedBox(height: AppSpacing.cardGap),
+            SectionCard.rows(
+              icon: icon,
+              title: title,
+              child: CardRows(children: [for (final b in items) _row(money, b)]),
+            ),
+          ],
+      ],
+    );
+  }
+
+  Widget _row(Money money, UpcomingBill b) => AppRow(
+        leading: IconBox(
+          icon: switch (b.kind) {
+            'card' => Icons.credit_card_outlined,
+            'loan' => Icons.handshake_outlined,
+            _ => Icons.autorenew_outlined,
+          },
+        ),
+        title: b.name,
+        caption: '${dueLabel(b.dueDate)}, ${switch (b.kind) {
+          'card' => 'card bill',
+          'loan' => 'loan',
+          _ => b.cadence ?? 'subscription',
+        }}',
+        captionColor: daysUntil(b.dueDate) < 0 ? AppColors.expenseRed : null,
+        value: money(b.amount),
+      );
 }

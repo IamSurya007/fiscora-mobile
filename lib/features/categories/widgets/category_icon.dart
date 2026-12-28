@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:phosphor_flutter/phosphor_flutter.dart';
 
+import '../../../core/constants/app_colors.dart';
 import '../data/category_taxonomy.g.dart';
 import '../models/category.dart';
 import '../services/category_providers.dart';
@@ -19,19 +20,19 @@ class CategoryIcon extends StatelessWidget {
   const CategoryIcon({
     super.key,
     required this.category,
-    this.size = 44,
+    this.size = 36,
     this.muted = false,
   });
 
   @override
   Widget build(BuildContext context) {
-    final color = muted ? const Color(0xFFB0B8CC) : category.colorValue;
+    final color = muted ? AppColors.textSecondary : category.colorValue;
     return Container(
       width: size,
       height: size,
       decoration: BoxDecoration(
         color: color.withValues(alpha: 0.14),
-        borderRadius: BorderRadius.circular(size * 0.3),
+        borderRadius: BorderRadius.circular(size >= 36 ? 10 : 8),
       ),
       alignment: Alignment.center,
       child: Icon(categoryIconData(category.iconKey), color: color, size: size * 0.5),
@@ -53,7 +54,7 @@ class ExpenseCategoryIcon extends ConsumerWidget {
     required this.categoryId,
     this.subcategoryId = '',
     this.isCredit = false,
-    this.size = 44,
+    this.size = 36,
     this.muted = false,
   });
 

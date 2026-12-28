@@ -1,3 +1,4 @@
+import '../../../core/utils/dates.dart';
 import '../../categories/data/category_taxonomy.g.dart';
 import '../../categories/models/category.dart';
 import 'expense_model.dart';
@@ -48,7 +49,8 @@ extension BudgetParts on Expense {
   Map<String, double> budgetPartsFor(DateTime month) {
     if (!countsAsPersonalSpend) return const {};
     final n = spreadMonths < 1 ? 1 : spreadMonths;
-    final index = (month.year - date.year) * 12 + (month.month - date.month);
+    final paid = ist(date);
+    final index = (month.year - paid.year) * 12 + (month.month - paid.month);
     if (index < 0 || index >= n) return const {};
     final share = amount / n;
     final lines = splits.where((l) => l.amount > 0).toList();
