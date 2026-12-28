@@ -12,6 +12,11 @@ import '../../core/constants/app_colors.dart';
 import '../../core/constants/app_spacing.dart';
 import '../../core/constants/app_text_styles.dart';
 import '../../core/providers/repository_providers.dart';
+import '../../core/widgets/app_controls.dart';
+import '../../core/widgets/app_dialogs.dart';
+import '../../core/widgets/app_fields.dart';
+import '../../core/widgets/page_parts.dart';
+import '../../core/widgets/section_card.dart';
 import 'business_card.dart';
 
 /// Kept on the server, so loading and editing need a connection.
@@ -44,8 +49,7 @@ class BusinessCardScreen extends ConsumerStatefulWidget {
 class _BusinessCardScreenState extends ConsumerState<BusinessCardScreen> {
   bool _busy = false;
 
-  void _say(String text) =>
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  void _say(String text) => showAppToast(context, text);
 
   Future<void> _edit(BusinessCard card) async {
     final saved = await Navigator.push<bool>(
@@ -63,7 +67,7 @@ class _BusinessCardScreenState extends ConsumerState<BusinessCardScreen> {
       await ref.read(businessCardProvider.future);
       if (mounted) _say(on ? 'Your card is live' : 'Link turned off');
     } catch (e) {
-      if (mounted) _say(_message(e, 'Could not change sharing. Try again.'));
+      if (mounted) _say(_message(e, "Couldn't change sharing. Try again."));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -76,7 +80,7 @@ class _BusinessCardScreenState extends ConsumerState<BusinessCardScreen> {
       await file.writeAsString(card.toVCard());
       await Share.shareXFiles([XFile(file.path, mimeType: 'text/x-vcard')]);
     } catch (_) {
-      if (mounted) _say('Could not share the contact.');
+      if (mounted) _say("Couldn't share the contact. Try again.");
     }
   }
 
@@ -84,132 +88,114 @@ class _BusinessCardScreenState extends ConsumerState<BusinessCardScreen> {
   Widget build(BuildContext context) {
     final async = ref.watch(businessCardProvider);
     final card = async.valueOrNull;
-    return Scaffold(
-      backgroundColor: AppColors.pageBackground,
-      appBar: AppBar(
-        title: Text('Business card', style: AppTextStyles.h2),
-        backgroundColor: AppColors.pageBackground,
-        elevation: 0,
-        actions: [
-          if (card != null && card.saved)
-            IconButton(tooltip: 'Edit card', icon: const Icon(Icons.edit_rounded), onPressed: () => _edit(card)),
-        ],
-      ),
+    return PushedPage(
+      title: 'Business card',
+      actions: [
+        if (card != null && card.saved)
+          IconButton(tooltip: 'Edit card', icon: const Icon(Icons.edit_outlined), onPressed: () => _edit(card)),
+      ],
       body: card != null
           ? _body(card)
           : async.hasError
-              ? Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(AppSpacing.xl),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(_message(async.error!, 'Could not load your card.'),
-                            style: AppTextStyles.bodyMedium, textAlign: TextAlign.center),
-                        const SizedBox(height: AppSpacing.md),
-                        OutlinedButton(
-                          onPressed: () => ref.invalidate(businessCardProvider),
-                          child: const Text('Try again'),
-                        ),
-                      ],
-                    ),
-                  ),
+              ? PageMessage.error(
+                  title: "Couldn't load your card.",
+                  message: _message(async.error!, 'Check your connection.'),
+                  onAction: () => ref.invalidate(businessCardProvider),
                 )
-              : const Center(child: CircularProgressIndicator(color: AppColors.accent)),
+              : const SkeletonList(rows: 2),
     );
   }
 
   Widget _body(BusinessCard card) {
     final link = card.url;
     return ListView(
-      padding: const EdgeInsets.fromLTRB(AppSpacing.screenPadding, AppSpacing.sm, AppSpacing.screenPadding, 40),
+      padding: EdgeInsets.only(top: 4, bottom: pageEnd(context)),
       children: [
-        BusinessCardFace(card: card),
-        const SizedBox(height: AppSpacing.lg),
-        if (!card.saved) ...[
-          Text(
-            'We started this from your business profile. Add your details and save to get your QR code.',
-            style: AppTextStyles.bodyMedium,
-          ),
-          const SizedBox(height: AppSpacing.md),
-          FilledButton(onPressed: () => _edit(card), child: const Text('Set up my card')),
-        ] else ...[
-          Center(
-            child: Container(
-              padding: const EdgeInsets.all(AppSpacing.md),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(AppSpacing.cardRadius),
-                border: Border.all(color: AppColors.borderLight),
-              ),
-              child: QrImageView(
-                data: link ?? card.toVCard(),
-                size: 208,
-                padding: EdgeInsets.zero,
-                semanticsLabel: 'QR code for your business card',
-                errorStateBuilder: (_, __) => Center(
-                  child: Text('Too much text for a QR code. Shorten your card.',
-                      style: AppTextStyles.caption, textAlign: TextAlign.center),
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: AppSpacing.sm),
-          Text(
-            link != null ? 'Scan to open your card' : 'Scan to save your contact. No internet needed.',
-            style: AppTextStyles.caption,
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: AppSpacing.md),
-          Row(
-            children: [
-              Expanded(
-                child: FilledButton.icon(
-                  onPressed: () => Share.share(card.toShareText(), subject: card.heading),
-                  icon: const Icon(Icons.share_rounded, size: 18),
-                  label: const Text('Share', maxLines: 1),
-                ),
-              ),
-              const SizedBox(width: AppSpacing.sm),
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: () => _shareContact(card),
-                  icon: const Icon(Icons.contact_page_rounded, size: 18),
-                  label: const Text('Contact', maxLines: 1),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.md),
-          Material(
-            color: AppColors.cardSurface,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(AppSpacing.cardRadius),
-              side: const BorderSide(color: AppColors.borderLight),
-            ),
-            clipBehavior: Clip.antiAlias,
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: AppSpacing.screenPadding),
+          child: BusinessCardFace(card: card),
+        ),
+        const SizedBox(height: AppSpacing.cardGap),
+        if (!card.saved)
+          PageMessage(
+            icon: Icons.contact_page_outlined,
+            title: 'Set up your card',
+            message: 'We started this from your business profile. Add your details and save to get your QR code.',
+            actionLabel: 'Set up my card',
+            onAction: () => _edit(card),
+            inCard: true,
+          )
+        else ...[
+          AppCard(
+            padding: const EdgeInsets.all(AppSpacing.md),
             child: Column(
               children: [
-                SwitchListTile(
-                  title: Text('Share with a link', style: AppTextStyles.h3),
-                  subtitle: Text(
-                    'Anyone with the link can see everything on this card. Your accounts and transactions stay private.',
-                    style: AppTextStyles.caption,
+                QrImageView(
+                  data: link ?? card.toVCard(),
+                  size: 200,
+                  padding: EdgeInsets.zero,
+                  semanticsLabel: 'QR code for your business card',
+                  errorStateBuilder: (_, __) => Center(
+                    child: Text('Too much text for a QR code. Shorten your card.',
+                        style: AppTextStyles.caption, textAlign: TextAlign.center),
                   ),
-                  activeTrackColor: AppColors.accent,
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  link != null ? 'Scan to open your card' : 'Scan to save your contact. No internet needed.',
+                  style: AppTextStyles.caption,
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: AppSpacing.md),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => Share.share(card.toShareText(), subject: card.heading),
+                        child: const Text('Share', maxLines: 1),
+                      ),
+                    ),
+                    const SizedBox(width: AppSpacing.sm),
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => _shareContact(card),
+                        child: const FittedBox(child: Text('Save contact', maxLines: 1)),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: AppSpacing.cardGap),
+          AppCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SwitchRow(
+                  title: 'Share with a link',
+                  caption:
+                      'Anyone with the link can see everything on this card. Your accounts and transactions stay private.',
                   value: card.isPublic,
                   onChanged: _busy ? null : _setPublic,
+                  horizontalPadding: AppSpacing.cardPadding,
                 ),
-                if (link != null)
-                  ListTile(
-                    title: Text(link, style: AppTextStyles.caption),
-                    trailing: const Icon(Icons.copy_rounded, size: 18),
-                    onTap: () async {
-                      await Clipboard.setData(ClipboardData(text: link));
-                      if (mounted) _say('Link copied');
-                    },
-                  )
-                else if (card.isPublic)
+                if (link != null) ...[
+                  const RowDivider(indent: AppSpacing.cardPadding),
+                  AppRow(
+                    title: link,
+                    titleStyle: AppTextStyles.label,
+                    titleLines: 2,
+                    trailing: IconButton(
+                      tooltip: 'Copy link',
+                      icon: const Icon(Icons.copy_outlined, size: 20),
+                      onPressed: () async {
+                        await Clipboard.setData(ClipboardData(text: link));
+                        if (mounted) _say('Link copied');
+                      },
+                    ),
+                  ),
+                ] else if (card.isPublic)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
                     child: Text('Your card is live. Open Business card in the web app to copy its link.',
@@ -232,7 +218,7 @@ class BusinessCardFace extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = card.theme;
-    final muted = AppTextStyles.bodySmall.copyWith(color: t.muted);
+    final muted = AppTextStyles.label.copyWith(color: t.muted);
     final body = AppTextStyles.bodyMedium.copyWith(color: t.text);
     Widget row(IconData icon, String text) => Padding(
           padding: const EdgeInsets.only(top: 6),
@@ -249,7 +235,7 @@ class BusinessCardFace extends StatelessWidget {
       padding: const EdgeInsets.all(AppSpacing.lg),
       decoration: BoxDecoration(
         gradient: LinearGradient(colors: [t.from, t.to], begin: Alignment.topLeft, end: Alignment.bottomRight),
-        borderRadius: BorderRadius.circular(AppSpacing.largeRadius),
+        borderRadius: BorderRadius.circular(AppSpacing.sheetRadius),
         border: Border.all(color: AppColors.primaryNavy.withValues(alpha: 0.1)),
       ),
       child: Column(
@@ -260,11 +246,11 @@ class BusinessCardFace extends StatelessWidget {
           if (card.title != null) Text(card.title!, style: muted),
           if (card.tagline != null) ...[const SizedBox(height: 10), Text(card.tagline!, style: body)],
           const SizedBox(height: AppSpacing.md),
-          if (card.phone != null) row(Icons.phone_rounded, '+91 ${card.phone}'),
-          if (card.email != null) row(Icons.mail_rounded, card.email!),
+          if (card.phone != null) row(Icons.phone_outlined, '+91 ${card.phone}'),
+          if (card.email != null) row(Icons.mail_outlined, card.email!),
           if (card.website != null)
-            row(Icons.language_rounded, card.website!.replaceFirst(RegExp(r'^https?://(www\.)?'), '').replaceFirst(RegExp(r'/$'), '')),
-          if (card.address != null) row(Icons.place_rounded, card.address!),
+            row(Icons.language_outlined, card.website!.replaceFirst(RegExp(r'^https?://(www\.)?'), '').replaceFirst(RegExp(r'/$'), '')),
+          if (card.address != null) row(Icons.place_outlined, card.address!),
           if (card.gstin != null) ...[const SizedBox(height: 10), Text('GSTIN ${card.gstin}', style: muted)],
         ],
       ),
@@ -314,6 +300,7 @@ class _EditBusinessCardScreenState extends ConsumerState<EditBusinessCardScreen>
   }
 
   Future<void> _save() async {
+    if (_saving) return;
     if (_text('name') == null && _text('businessName') == null) {
       setState(() => _error = 'Add your name or business name');
       return;
@@ -332,108 +319,127 @@ class _EditBusinessCardScreenState extends ConsumerState<EditBusinessCardScreen>
       if (mounted) {
         setState(() {
           _saving = false;
-          _error = _message(e, 'Could not save your card. Try again.');
+          _error = _message(e, "Couldn't save your card. Try again.");
         });
       }
     }
   }
 
-  Widget _field(String key, String label, int max,
-      {TextInputType? type, String? hint, String? helper, TextCapitalization caps = TextCapitalization.none}) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: AppSpacing.md),
-      child: TextField(
-        controller: _fields[key],
-        keyboardType: type,
-        textCapitalization: caps,
-        inputFormatters: [LengthLimitingTextInputFormatter(max)],
-        decoration: InputDecoration(
-          labelText: label,
-          hintText: hint,
-          helperText: helper,
-          helperMaxLines: 2,
-          filled: true,
-          fillColor: AppColors.cardSurface,
-          border: OutlineInputBorder(borderRadius: BorderRadius.circular(AppSpacing.chipRadius)),
-        ),
-      ),
-    );
+  /// The form as a card, for the preview.
+  BusinessCard get _draft => BusinessCard(
+        name: _text('name'),
+        title: _text('title'),
+        businessName: _text('businessName'),
+        tagline: _text('tagline'),
+        phone: _text('phone'),
+        email: _text('email'),
+        website: _text('website'),
+        address: _text('address'),
+        upiId: _text('upiId'),
+        gstin: _text('gstin'),
+        theme: _theme,
+      );
+
+  bool get _dirty {
+    final card = widget.card;
+    final opened = [
+      card.name, card.title, card.businessName, card.tagline, card.phone, //
+      card.email, card.website, card.address, card.upiId, card.gstin,
+    ];
+    return _theme != card.theme || _fields.keys.indexed.any((f) => _text(f.$2) != opened[f.$1]);
   }
+
+  Future<void> _askToLeave() async {
+    final ok = await confirmDialog(
+      context,
+      title: 'Discard changes?',
+      message: 'What you changed on this card will be lost.',
+      confirmLabel: 'Discard',
+      cancelLabel: 'Keep editing',
+    );
+    if (ok && mounted) Navigator.pop(context);
+  }
+
+  Widget _field(String key, String label, int max,
+          {TextInputType? type, String? hint, String? helper, TextCapitalization caps = TextCapitalization.none}) =>
+      Padding(
+        padding: const EdgeInsets.only(bottom: AppSpacing.md),
+        child: AppTextField(
+          label: label,
+          controller: _fields[key]!,
+          keyboardType: type,
+          capitalization: caps,
+          hint: hint,
+          helper: helper,
+          formatters: [LengthLimitingTextInputFormatter(max)],
+          onChanged: (_) => setState(() => _error = null),
+        ),
+      );
 
   @override
   Widget build(BuildContext context) {
     const words = TextCapitalization.words;
-    return Scaffold(
-      backgroundColor: AppColors.pageBackground,
-      appBar: AppBar(
-        title: Text('Edit card', style: AppTextStyles.h2),
-        backgroundColor: AppColors.pageBackground,
-        elevation: 0,
-      ),
-      body: Column(
-        children: [
-          Expanded(
-            child: ListView(
-              padding: const EdgeInsets.all(AppSpacing.screenPadding),
-              children: [
-                _field('name', 'Your name', 80, caps: words),
-                _field('title', 'Role', 80, hint: 'Owner', caps: words),
-                _field('businessName', 'Business name', 120, caps: words),
-                _field('tagline', 'What you do', 160, caps: TextCapitalization.sentences),
-                _field('phone', 'Mobile', 16, type: TextInputType.phone),
-                _field('email', 'Email', 160, type: TextInputType.emailAddress),
-                _field('website', 'Website', 200, type: TextInputType.url, hint: 'yourshop.in'),
-                _field('address', 'Address', 300, caps: words),
-                _field('upiId', 'UPI ID', 100,
-                    type: TextInputType.emailAddress, hint: 'name@bank', helper: 'Lets people pay you from your card link. Leave empty to hide it.'),
-                _field('gstin', 'GSTIN', 15, caps: TextCapitalization.characters, helper: 'Leave empty to hide it.'),
-                Text('Colour', style: AppTextStyles.label),
-                const SizedBox(height: AppSpacing.sm),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
+    return PopScope(
+      canPop: _saving || !_dirty,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _askToLeave();
+      },
+      child: PushedPage(
+        title: 'Edit card',
+        body: Column(
+          children: [
+            Expanded(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(AppSpacing.screenPadding, 4, AppSpacing.screenPadding, 24),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    for (final t in CardColours.values)
-                      ChoiceChip(
-                        avatar: DecoratedBox(
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: t.from,
-                            border: Border.all(color: AppColors.borderLight),
-                          ),
-                          child: const SizedBox.square(dimension: 18),
-                        ),
-                        showCheckmark: false,
-                        label: Text(t.label),
-                        selected: _theme == t,
-                        onSelected: (_) => setState(() => _theme = t),
+                    BusinessCardFace(card: _draft),
+                    const SizedBox(height: 20),
+                    LabeledField(
+                      label: 'Colour',
+                      child: Wrap(
+                        spacing: 8,
+                        children: [
+                          for (final t in CardColours.values)
+                            AppChip(label: t.label, selected: _theme == t, onTap: () => setState(() => _theme = t)),
+                        ],
                       ),
+                    ),
+                    const SizedBox(height: AppSpacing.md),
+                    _field('name', 'Your name', 80, caps: words),
+                    _field('title', 'Role', 80, hint: 'Owner', caps: words),
+                    _field('businessName', 'Business name', 120, caps: words),
+                    _field('tagline', 'What you do', 160, caps: TextCapitalization.sentences),
+                    _field('phone', 'Mobile', 16, type: TextInputType.phone),
+                    _field('email', 'Email', 160, type: TextInputType.emailAddress),
+                    _field('website', 'Website', 200, type: TextInputType.url, hint: 'yourshop.in'),
+                    _field('address', 'Address', 300, caps: words),
+                    _field('upiId', 'UPI ID', 100,
+                        type: TextInputType.emailAddress,
+                        hint: 'name@bank',
+                        helper: 'Lets people pay you from your card link. Leave empty to hide it.'),
+                    _field('gstin', 'GSTIN', 15,
+                        caps: TextCapitalization.characters, helper: 'Leave empty to hide it.'),
                   ],
                 ),
-              ],
-            ),
-          ),
-          SafeArea(
-            top: false,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(AppSpacing.screenPadding, AppSpacing.sm, AppSpacing.screenPadding, AppSpacing.md),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (_error != null)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: AppSpacing.sm),
-                      child: Text(_error!, style: AppTextStyles.bodySmall.copyWith(color: AppColors.expenseRed)),
-                    ),
-                  FilledButton(
-                    onPressed: _saving ? null : _save,
-                    child: Text(_saving ? 'Saving…' : 'Save card'),
-                  ),
-                ],
               ),
             ),
-          ),
-        ],
+            SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (_error != null) ...[FormError(_error!), const SizedBox(height: 8)],
+                    SaveButton(label: 'Save', onPressed: _save, busy: _saving),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

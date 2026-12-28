@@ -15,8 +15,9 @@ class IsarInvestmentRepository implements IInvestmentRepository {
   Stream<List<Investment>> watchInvestments() {
     return _isar.investmentCollections
         .where()
-        .isDeletedEqualTo(false)
         .watch(fireImmediately: true)
+        // Not part of the query: that is not told when a record is deleted.
+        .map((all) => all.where((r) => !r.isDeleted))
         .map((list) => list.map((i) => i.toDomain()).toList());
   }
 

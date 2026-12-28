@@ -10,9 +10,9 @@ enum AccountType {
   String get displayName {
     switch (this) {
       case AccountType.bank_account:
-        return 'Bank Account';
+        return 'Bank account';
       case AccountType.credit_card:
-        return 'Credit Card';
+        return 'Credit card';
       case AccountType.wallet:
         return 'Wallet';
       case AccountType.cash:
@@ -25,15 +25,15 @@ enum AccountType {
   IconData get icon {
     switch (this) {
       case AccountType.bank_account:
-        return Icons.account_balance_rounded;
+        return Icons.account_balance_outlined;
       case AccountType.credit_card:
-        return Icons.credit_card_rounded;
+        return Icons.credit_card_outlined;
       case AccountType.wallet:
-        return Icons.account_balance_wallet_rounded;
+        return Icons.account_balance_wallet_outlined;
       case AccountType.cash:
-        return Icons.payments_rounded;
+        return Icons.payments_outlined;
       case AccountType.other:
-        return Icons.savings_rounded;
+        return Icons.savings_outlined;
     }
   }
 
@@ -97,6 +97,13 @@ class Account {
   });
 
   bool get isCreditCard => type == AccountType.credit_card;
+
+  /// A card paid more than was owed: the bank owes the user. Whole paise, so a
+  /// rounding error is not a credit.
+  bool get isInCredit => isCreditCard && (currentBalance * 100).round() < 0;
+
+  /// The balance to show: a credit is said in words, without a minus.
+  double get shownBalance => isInCredit ? -currentBalance : currentBalance;
 
   /// Created from an SMS that gave no balance: 0 means "not known", not empty.
   bool get isBalanceUnknown =>
@@ -167,7 +174,7 @@ class Account {
     DateTime? balanceAsOf,
     double? creditLimit,
     int? statementDay,
-    int? dueDay,
+    int? Function()? dueDay,
     String? ownership,
     int? colorValue,
     String? iconName,
@@ -184,7 +191,7 @@ class Account {
       balanceAsOf: balanceAsOf ?? this.balanceAsOf,
       creditLimit: creditLimit ?? this.creditLimit,
       statementDay: statementDay ?? this.statementDay,
-      dueDay: dueDay ?? this.dueDay,
+      dueDay: dueDay != null ? dueDay() : this.dueDay,
       ownership: ownership ?? this.ownership,
       colorValue: colorValue ?? this.colorValue,
       iconName: iconName ?? this.iconName,

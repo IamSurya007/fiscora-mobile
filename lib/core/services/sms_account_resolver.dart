@@ -42,8 +42,6 @@ class SmsAccountResolver {
       final accId = idFor(sms.bankName, sms.accountSnippet);
       // 1. The account this SMS would have created (stable across installs).
       if (accounts.any((a) => a.id == accId)) return (id: accId, removed: false);
-      // The user removed this account: don't bring it back.
-      if (await _accountRepo.isRemoved(accId)) return (id: null, removed: true);
     }
 
     // 2. Same last digits. Some banks mask the same account as xx234 and
@@ -55,6 +53,11 @@ class SmsAccountResolver {
       final matches = accounts.where(sameDigits).toList();
       final sameBank = matches.where((a) => _sameBank(a, sms.bankName)).toList();
       if (sameBank.length == 1) return (id: sameBank.first.id, removed: false);
+      // The user removed this account and has not added it again: don't bring
+      // it back.
+      if (bankKnown && await _accountRepo.isRemoved(idFor(sms.bankName, sms.accountSnippet))) {
+        return (id: null, removed: true);
+      }
       if (matches.length == 1 && !bankKnown) return (id: matches.first.id, removed: false);
     }
 

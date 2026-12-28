@@ -20,8 +20,9 @@ class IsarCategoryRepository implements ICategoryRepository {
   Stream<List<Category>> watchUserCategories() {
     return _isar.categoryCollections
         .where()
-        .isDeletedEqualTo(false)
         .watch(fireImmediately: true)
+        // Not part of the query: that is not told when a record is deleted.
+        .map((all) => all.where((r) => !r.isDeleted))
         .map((list) => list.map((c) => c.toDomain()).toList());
   }
 

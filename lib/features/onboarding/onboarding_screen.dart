@@ -8,11 +8,17 @@ import 'package:permission_handler/permission_handler.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/constants/app_spacing.dart';
 import '../../core/constants/app_text_styles.dart';
+import '../../core/constants/app_theme.dart';
 import '../../core/providers/repository_providers.dart';
 import '../../core/services/privacy_service.dart';
+import '../../core/constants/app_motion.dart';
+import '../../core/services/amount_privacy.dart';
+import '../../core/widgets/app_sheet.dart';
+import '../../core/widgets/page_parts.dart';
+import '../../core/widgets/section_card.dart';
+import '../accounts/presentation/widgets/adjust_balance_sheet.dart';
 import '../accounts/services/account_providers.dart';
 import '../expenses/screens/sms_scan_sheet.dart';
-import 'package:fiscora/core/utils/money.dart';
 
 /// First run: what Fiscora reads and why, the SMS permission with that
 /// context, an optional scan of past bank SMS, and a check of the accounts it
@@ -38,7 +44,8 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
       widget.onDone();
       return;
     }
-    _pages.nextPage(duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
+    final time = motion(context, AppMotion.page);
+    time == Duration.zero ? _pages.jumpToPage(_page + 1) : _pages.nextPage(duration: time, curve: AppMotion.curve);
   }
 
   /// Records consent on the server without holding up onboarding; a failure
@@ -56,12 +63,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     if (!mounted) return;
     setState(() => _smsGranted = status.isGranted);
     if (status.isGranted) {
-      await showModalBottomSheet(
-        context: context,
-        isScrollControlled: true,
-        backgroundColor: Colors.transparent,
-        builder: (_) => const SmsScanSheet(),
-      );
+      await showAppSheet(context, (_) => const SmsScanSheet());
       if (mounted) _next();
     } else if (status.isPermanentlyDenied) {
       await openAppSettings();
@@ -77,41 +79,28 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: AppColors.pageBackground,
       body: SafeArea(
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(AppSpacing.screenPadding, AppSpacing.md, AppSpacing.screenPadding, 0),
-              child: Row(
-                children: [
-                  for (var i = 0; i < 3; i++)
-                    Expanded(
-                      child: Container(
-                        height: 4,
-                        margin: const EdgeInsets.symmetric(horizontal: 3),
-                        decoration: BoxDecoration(
-                          color: i <= _page ? AppColors.primaryNavy : AppColors.borderLight,
-                          borderRadius: BorderRadius.circular(2),
-                        ),
-                      ),
-                    ),
-                ],
+        child: ContentWidth(
+          child: Column(
+            children: [
+              ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 44),
+                child: Center(child: Text('${_page + 1} of 3', style: AppTextStyles.labelMedium)),
               ),
-            ),
-            Expanded(
-              child: PageView(
-                controller: _pages,
-                physics: const NeverScrollableScrollPhysics(),
-                onPageChanged: (p) => setState(() => _page = p),
-                children: [
-                  _privacyPage(),
-                  _smsPage(),
-                  const _AccountsPage(),
-                ],
+              Expanded(
+                child: PageView(
+                  controller: _pages,
+                  physics: const NeverScrollableScrollPhysics(),
+                  onPageChanged: (p) => setState(() => _page = p),
+                  children: [
+                    _privacyPage(),
+                    _smsPage(),
+                    _AccountsPage(onDone: _next),
+                  ],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -119,7 +108,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
 
   Widget _privacyPage() {
     return _Step(
-      icon: Icons.verified_user_rounded,
+      icon: Icons.verified_user_outlined,
       title: 'Your money, your data',
       body: const [
         'Fiscora reads bank and card SMS to record transactions for you. Each message is parsed on this phone; '
@@ -135,14 +124,14 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
             contentPadding: EdgeInsets.zero,
             controlAffinity: ListTileControlAffinity.leading,
             title: Text('I agree to Fiscora processing my transaction data as described above.',
-                style: AppTextStyles.bodySmall),
+                style: AppTextStyles.bodyMedium),
           ),
           CheckboxListTile(
             value: _isAdult,
             onChanged: (v) => setState(() => _isAdult = v ?? false),
             contentPadding: EdgeInsets.zero,
             controlAffinity: ListTileControlAffinity.leading,
-            title: Text('I confirm I am 18 years of age or older.', style: AppTextStyles.bodySmall),
+            title: Text('I confirm I am 18 years of age or older.', style: AppTextStyles.bodyMedium),
           ),
           _PrimaryButton(label: 'Continue', onPressed: _consented && _isAdult ? _acceptPrivacy : null),
         ],
@@ -152,7 +141,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
 
   Widget _smsPage() {
     return _Step(
-      icon: Icons.sms_rounded,
+      icon: Icons.sms_outlined,
       title: 'Capture transactions automatically',
       body: const [
         'Allow SMS access and Fiscora records new bank and UPI transactions as they arrive. '
@@ -176,16 +165,16 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
 /// Entering the real balance sets the starting point; later transactions keep
 /// it up to date.
 class _AccountsPage extends ConsumerWidget {
-  const _AccountsPage();
+  final VoidCallback onDone;
+  const _AccountsPage({required this.onDone});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final accounts = ref.watch(accountsStreamProvider).valueOrNull ?? const [];
-    final fmt = const MoneyFormat();
-    final state = context.findAncestorStateOfType<_OnboardingScreenState>();
+    final money = ref.watch(moneyProvider);
 
     return _Step(
-      icon: Icons.account_balance_wallet_rounded,
+      icon: Icons.account_balance_wallet_outlined,
       title: accounts.isEmpty ? 'Add your accounts later' : 'Check your balances',
       body: [
         accounts.isEmpty
@@ -194,45 +183,23 @@ class _AccountsPage extends ConsumerWidget {
       ],
       content: accounts.isEmpty
           ? null
-          : Column(
-              children: [
-                for (final a in accounts)
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: Icon(a.type.icon, color: Color(a.colorValue)),
-                    title: Text(a.name, style: AppTextStyles.h3),
-                    trailing: Text('₹${fmt.format(a.currentBalance)}', style: AppTextStyles.labelBold),
-                    onTap: () async {
-                      final controller = TextEditingController(text: a.currentBalance.toStringAsFixed(2));
-                      final value = await showDialog<double>(
-                        context: context,
-                        builder: (ctx) => AlertDialog(
-                          title: Text(a.isCreditCard ? 'Amount owed on ${a.name}' : 'Balance of ${a.name}'),
-                          content: TextField(
-                            controller: controller,
-                            autofocus: true,
-                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                            decoration: const InputDecoration(prefixText: '₹ '),
-                          ),
-                          actions: [
-                            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-                            TextButton(
-                              onPressed: () =>
-                                  Navigator.pop(ctx, double.tryParse(controller.text.replaceAll(',', ''))),
-                              child: const Text('Save'),
-                            ),
-                          ],
-                        ),
-                      );
-                      controller.dispose();
-                      if (value != null) {
-                        await ref.read(accountNotifierProvider.notifier).updateAccountBalance(a.id, value);
-                      }
-                    },
-                  ),
-              ],
+          : AppCard(
+              margin: 0,
+              child: CardRows(
+                children: [
+                  for (final a in accounts)
+                    AppRow(
+                      leading: IconBox(icon: a.type.icon, color: Color(a.colorValue)),
+                      title: a.name,
+                      caption: a.isInCredit ? 'In credit' : null,
+                      value: a.isBalanceUnknown ? 'Set balance' : money(a.shownBalance),
+                      valueColor: a.isBalanceUnknown ? AppColors.linkText : null,
+                      onTap: () => showAppSheet(context, (_) => AdjustBalanceSheet(account: a)),
+                    ),
+                ],
+              ),
             ),
-      footer: _PrimaryButton(label: 'Start using Fiscora', onPressed: () => state?._next()),
+      footer: _PrimaryButton(label: 'Start using Fiscora', onPressed: onDone),
     );
   }
 }
@@ -247,33 +214,35 @@ class _Step extends StatelessWidget {
   const _Step({required this.icon, required this.title, required this.body, this.content, required this.footer});
 
   @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.all(AppSpacing.screenPadding),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            child: ListView(
+  Widget build(BuildContext context) => LayoutBuilder(
+        builder: (context, box) {
+          final text = Padding(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const SizedBox(height: AppSpacing.lg),
-                Icon(icon, size: 44, color: AppColors.accent),
+                IconBox(icon: icon),
                 const SizedBox(height: AppSpacing.md),
-                Text(title, style: AppTextStyles.h1),
-                const SizedBox(height: AppSpacing.md),
-                for (final p in body) ...[
-                  Text(p, style: AppTextStyles.bodyMedium.copyWith(height: 1.5)),
-                  const SizedBox(height: AppSpacing.sm),
-                ],
-                if (content != null) ...[const SizedBox(height: AppSpacing.sm), content!],
+                Semantics(header: true, child: Text(title, style: AppTextStyles.h1)),
+                const SizedBox(height: AppSpacing.sm),
+                for (final p in body)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: Text(p, style: AppTextStyles.bodySecondary),
+                  ),
+                if (content != null) content!,
               ],
             ),
-          ),
-          footer,
-        ],
-      ),
-    );
-  }
+          );
+          final end = Padding(padding: const EdgeInsets.fromLTRB(20, 0, 20, 16), child: footer);
+          // On a short screen or with large text the footer scrolls along, so
+          // that it cannot push the text out of sight.
+          if (box.maxHeight < 420 * MediaQuery.textScalerOf(context).scale(1)) {
+            return SingleChildScrollView(child: Column(children: [text, end]));
+          }
+          return Column(children: [Expanded(child: SingleChildScrollView(child: text)), end]);
+        },
+      );
 }
 
 class _PrimaryButton extends StatelessWidget {
@@ -282,20 +251,8 @@ class _PrimaryButton extends StatelessWidget {
   const _PrimaryButton({required this.label, required this.onPressed});
 
   @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: double.infinity,
-      height: 52,
-      child: ElevatedButton(
-        onPressed: onPressed,
-        style: ElevatedButton.styleFrom(
-          backgroundColor: AppColors.primaryNavy,
-          foregroundColor: Colors.white,
-          elevation: 0,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppSpacing.cardRadius)),
-        ),
-        child: Text(label, style: AppTextStyles.buttonText),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.only(top: 8),
+        child: FilledButton(style: sheetButton, onPressed: onPressed, child: Text(label)),
+      );
 }

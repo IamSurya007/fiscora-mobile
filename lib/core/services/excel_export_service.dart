@@ -200,7 +200,7 @@ class ExcelExportService {
       'Type',
       'Name',
       'Monthly Contribution',
-      'Principal Invested',
+      'Total Amount',
       'Maturity Amount',
       'Duration (months)',
       'Maturity Date',

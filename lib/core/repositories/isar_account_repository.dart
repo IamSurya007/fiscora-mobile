@@ -15,8 +15,9 @@ class IsarAccountRepository implements IAccountRepository {
   Stream<List<Account>> watchAccounts() {
     return _isar.accountCollections
         .where()
-        .isDeletedEqualTo(false)
         .watch(fireImmediately: true)
+        // Not part of the query: that is not told when a record is deleted.
+        .map((all) => all.where((r) => !r.isDeleted))
         .map((list) => list.where((a) => !a.isArchived).map((a) => a.toDomain()).toList());
   }
 
@@ -72,7 +73,7 @@ class IsarAccountRepository implements IAccountRepository {
   }
 
   @override
-  Future<void> updateAccount(Account account) async {
+  Future<void> updateAccount(Account account, {double? balance}) async {
     await _isar.writeAsync((isar) {
       final existing = isar.accountCollections
           .where()
@@ -80,9 +81,10 @@ class IsarAccountRepository implements IAccountRepository {
           .findFirst();
 
       if (existing != null) {
+        if (existing.isDeleted) throw StateError('This account was removed');
         // Name/type/colour edits never touch the balance: a form opened before
-        // an SMS import would otherwise write back a stale figure. Balance
-        // changes go through updateAccountBalance.
+        // an SMS import would otherwise write back a stale figure. A balance
+        // the user typed is given separately, and saved in the same change.
         final col = AccountCollection.fromDomain(
           account,
           serverId: existing.serverId,
@@ -95,6 +97,7 @@ class IsarAccountRepository implements IAccountRepository {
           ..openingBalance = existing.openingBalance
           ..balanceAsOf = existing.balanceAsOf
           ..currentBalance = existing.currentBalance;
+        if (balance != null) _setBalance(isar, col, balance);
 
         isar.accountCollections.put(col);
         SyncEngine.enqueue(
@@ -103,12 +106,19 @@ class IsarAccountRepository implements IAccountRepository {
           clientId: col.clientId,
           operationType: existing.serverId == null ? 'create' : 'update',
           payload: col.toSyncJson(),
+          cleared: SyncEngine.clearedBy('account', existing.toSyncJson(), col.toSyncJson()),
         );
       }
     });
 
     SyncEngine.instance.triggerSync();
   }
+
+  /// "Set balance to X" moves the opening balance; the balance stays derived.
+  static void _setBalance(Isar isar, AccountCollection account, double balance) => account
+    ..openingBalance = AccountBalances.openingForTarget(isar, account, balance)
+    ..currentBalance = balance
+    ..balanceAsOf = DateTime.now();
 
   @override
   Future<void> updateAccountBalance(String id, double newBalance) async {
@@ -119,10 +129,8 @@ class IsarAccountRepository implements IAccountRepository {
           .findFirst();
 
       if (existing != null) {
-        // "Set balance to X" moves the opening balance; the balance stays derived.
-        existing.openingBalance = AccountBalances.openingForTarget(isar, existing, newBalance);
-        existing.currentBalance = newBalance;
-        existing.balanceAsOf = DateTime.now();
+        if (existing.isDeleted) throw StateError('This account was removed');
+        _setBalance(isar, existing, newBalance);
         existing.dirty = true;
         existing.syncStatus = existing.serverId == null ? SyncStatus.pendingCreate.name : SyncStatus.pendingUpdate.name;
         existing.updatedAt = DateTime.now().toUtc();
@@ -214,7 +222,7 @@ class IsarAccountRepository implements IAccountRepository {
       isar.accountCollections.put(account);
       AccountBalances.recomputeAll(isar);
       if (moved) {
-        SyncEngine.enqueueLatest(
+        SyncEngine.enqueue(
           isar: isar,
           entityType: 'account',
           clientId: accountId,

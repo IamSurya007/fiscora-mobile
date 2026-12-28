@@ -4,7 +4,10 @@ import 'package:uuid/uuid.dart';
 
 import '../../../core/constants/app_colors.dart';
 import '../../../core/constants/app_spacing.dart';
-import '../../../core/constants/app_text_styles.dart';
+import '../../../core/widgets/app_fields.dart';
+import '../../../core/widgets/app_sheet.dart';
+import '../../../core/widgets/color_swatches.dart';
+import '../../../core/widgets/sheet_form.dart';
 import '../data/category_taxonomy.g.dart';
 import '../models/category.dart';
 import '../services/category_providers.dart';
@@ -17,34 +20,53 @@ Future<Category?> showEditCategorySheet(
   Category? existing,
   Category? parent,
   CategoryKind kind = CategoryKind.expense,
-}) {
-  return showModalBottomSheet<Category>(
-    context: context,
-    isScrollControlled: true,
-    backgroundColor: Colors.transparent,
-    builder: (_) => EditCategorySheet(existing: existing, parent: parent, kind: kind),
-  );
-}
+  String name = '',
+}) =>
+    showAppSheet<Category>(
+      context,
+      (_) => EditCategorySheet(existing: existing, parent: parent, kind: kind, name: name),
+    );
+
+/// Spoken names for [categoryColorPalette], in the same order.
+const _colourNames = [
+  'Orange', 'Amber', 'Yellow', 'Lime', 'Green', 'Emerald', 'Teal', 'Cyan', 'Sky blue', 'Blue', //
+  'Indigo', 'Violet', 'Purple', 'Magenta', 'Pink', 'Rose', 'Red', 'Brown', 'Slate', 'Grey',
+];
 
 class EditCategorySheet extends ConsumerStatefulWidget {
   final Category? existing;
   final Category? parent;
   final CategoryKind kind;
 
-  const EditCategorySheet({super.key, this.existing, this.parent, this.kind = CategoryKind.expense});
+  /// Filled in for a new category, e.g. from a search that found nothing.
+  final String name;
+
+  const EditCategorySheet({
+    super.key,
+    this.existing,
+    this.parent,
+    this.kind = CategoryKind.expense,
+    this.name = '',
+  });
 
   @override
   ConsumerState<EditCategorySheet> createState() => _EditCategorySheetState();
 }
 
-class _EditCategorySheetState extends ConsumerState<EditCategorySheet> {
-  late final TextEditingController _name =
-      TextEditingController(text: widget.existing?.name ?? '');
+class _EditCategorySheetState extends ConsumerState<EditCategorySheet> with SheetForm {
+  late final _name = TextEditingController(text: widget.existing?.name ?? widget.name);
   late String _iconKey = widget.existing?.iconKey ?? widget.parent?.iconKey ?? 'tag';
   late int _color = widget.existing?.color ?? widget.parent?.color ?? categoryColorPalette.first;
-  bool _saving = false;
+  late final _opened = (_name.text, _iconKey, _color);
+  final _id = const Uuid().v4();
 
   bool get _isSub => (widget.existing?.parentId ?? widget.parent?.id) != null;
+
+  @override
+  void initState() {
+    super.initState();
+    _opened; // read it before anything changes
+  }
 
   @override
   void dispose() {
@@ -52,17 +74,37 @@ class _EditCategorySheetState extends ConsumerState<EditCategorySheet> {
     super.dispose();
   }
 
+  /// Another category of the same group with this name. A name that was not
+  /// changed is left alone.
+  Category? _sameName(String name) {
+    final wanted = name.toLowerCase();
+    if (wanted == widget.existing?.name.trim().toLowerCase()) return null;
+    final registry = ref.read(categoryRegistryProvider);
+    final parentId = widget.existing?.parentId ?? widget.parent?.id;
+    return (parentId == null
+            ? registry.parents(includeHidden: true)
+            : registry.childrenOf(parentId, includeHidden: true))
+        .where((c) => c.id != widget.existing?.id && c.name.trim().toLowerCase() == wanted)
+        .firstOrNull;
+  }
+
   Future<void> _save() async {
+    if (saving) return;
     final name = _name.text.trim();
-    if (name.isEmpty) return;
-    setState(() => _saving = true);
+    final taken = _sameName(name);
+    if (!check({
+      if (name.isEmpty) 'name': 'Enter a name',
+      if (taken != null) 'name': 'You already have a ${_isSub ? 'subcategory' : 'category'} called ${taken.name}',
+    })) {
+      return;
+    }
 
     final existing = widget.existing;
     final registry = ref.read(categoryRegistryProvider);
     final category = existing != null
         ? existing.copyWith(name: name, iconKey: _iconKey, color: _color)
         : Category(
-            id: const Uuid().v4(),
+            id: _id,
             name: name,
             iconKey: _iconKey,
             color: _color,
@@ -74,159 +116,97 @@ class _EditCategorySheetState extends ConsumerState<EditCategorySheet> {
                     : registry.childrenOf(widget.parent!.id, includeHidden: true))
                 .fold<int>(0, (m, c) => c.sortOrder > m ? c.sortOrder : m) + 1,
           );
-
-    await ref.read(categoryRepositoryProvider).saveCategory(category);
-    if (mounted) Navigator.pop(context, category);
+    final ok = await store(() async {
+      await ref.read(categoryRepositoryProvider).saveCategory(category);
+      return true;
+    });
+    if (ok && mounted) Navigator.pop(context, category);
   }
 
   @override
   Widget build(BuildContext context) {
-    final preview = Category(
-      id: 'preview',
-      name: _name.text,
-      iconKey: _iconKey,
-      color: _color,
-      kind: widget.kind,
-    );
-    final title = widget.existing != null
-        ? 'Edit ${_isSub ? 'subcategory' : 'category'}'
-        : (_isSub ? 'New subcategory in ${widget.parent!.name}' : 'New category');
-
-    return Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
-      child: Container(
-        height: MediaQuery.of(context).size.height * 0.78,
-        decoration: const BoxDecoration(
-          color: AppColors.cardSurface,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-        ),
-        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.screenPadding),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const SizedBox(height: AppSpacing.md),
-            Center(
-              child: Container(
-                width: 40,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: AppColors.borderLight,
-                  borderRadius: BorderRadius.circular(2),
-                ),
+    final preview = Category(id: 'preview', name: _name.text, iconKey: _iconKey, color: _color, kind: widget.kind);
+    return AppSheet(
+      title: widget.existing != null
+          ? 'Edit ${_isSub ? 'subcategory' : 'category'}'
+          : (_isSub ? 'New subcategory in ${widget.parent!.name}' : 'New category'),
+      busy: saving,
+      isDirty: () => (_name.text, _iconKey, _color) != _opened,
+      footer: footer(onSave: _save, label: widget.existing != null ? 'Save changes' : 'Save'),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 22),
+                child: ExcludeSemantics(child: CategoryIcon(category: preview, size: 44)),
               ),
+              const SizedBox(width: AppSpacing.gap),
+              Expanded(
+                child: at('name', AppTextField(
+                  label: 'Name',
+                  controller: _name,
+                  autofocus: widget.existing == null && widget.name.isEmpty,
+                  capitalization: TextCapitalization.sentences,
+                  maxLength: 32,
+                  focusNode: focusOf('name'),
+                  error: errors['name'],
+                  onChanged: changed('name'),
+                )),
+              ),
+            ],
+          ),
+          fieldGap,
+          LabeledField(
+            label: 'Colour',
+            child: ColorSwatches(
+              colors: categoryColorPalette,
+              names: _colourNames,
+              selected: _color,
+              onChanged: (c) => setState(() => _color = c),
             ),
-            const SizedBox(height: AppSpacing.md),
-            Text(title, style: AppTextStyles.h2),
-            const SizedBox(height: AppSpacing.lg),
-            Row(
+          ),
+          fieldGap,
+          LabeledField(
+            label: 'Icon',
+            child: LayoutBuilder(builder: (context, box) => Wrap(
               children: [
-                CategoryIcon(category: preview, size: 56),
-                const SizedBox(width: AppSpacing.md),
-                Expanded(
-                  child: TextField(
-                    controller: _name,
-                    autofocus: widget.existing == null,
-                    textCapitalization: TextCapitalization.words,
-                    maxLength: 32,
-                    onChanged: (_) => setState(() {}),
-                    decoration: InputDecoration(
-                      hintText: 'Name',
-                      counterText: '',
-                      filled: true,
-                      fillColor: AppColors.inputFill,
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(14),
-                        borderSide: BorderSide.none,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: AppSpacing.lg),
-            Text('COLOUR', style: AppTextStyles.caption.copyWith(letterSpacing: 1.2)),
-            const SizedBox(height: AppSpacing.sm),
-            SizedBox(
-              height: 36,
-              child: ListView(
-                scrollDirection: Axis.horizontal,
-                children: [
-                  for (final c in categoryColorPalette)
-                    GestureDetector(
-                      onTap: () => setState(() => _color = c),
-                      child: Container(
-                        width: 32,
-                        height: 32,
-                        margin: const EdgeInsets.only(right: 8),
-                        decoration: BoxDecoration(
-                          color: Color(c),
-                          shape: BoxShape.circle,
-                          border: Border.all(
-                            color: _color == c ? AppColors.primaryNavy : Colors.transparent,
-                            width: 2.5,
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-            const SizedBox(height: AppSpacing.lg),
-            Text('ICON', style: AppTextStyles.caption.copyWith(letterSpacing: 1.2)),
-            const SizedBox(height: AppSpacing.sm),
-            Expanded(
-              child: GridView.count(
-                crossAxisCount: 6,
-                mainAxisSpacing: 8,
-                crossAxisSpacing: 8,
-                children: [
-                  for (final key in categoryIconPalette)
-                    InkWell(
+                for (final key in categoryIconPalette)
+                  Semantics(
+                    button: true,
+                    selected: _iconKey == key,
+                    label: key.replaceAll('-', ' '),
+                    excludeSemantics: true,
+                    onTap: () => setState(() => _iconKey = key),
+                    child: InkResponse(
+                      radius: 24,
                       onTap: () => setState(() => _iconKey = key),
-                      borderRadius: BorderRadius.circular(12),
-                      child: Container(
-                        decoration: BoxDecoration(
-                          color: _iconKey == key ? Color(_color).withValues(alpha: 0.14) : AppColors.inputFill,
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(
-                            color: _iconKey == key ? Color(_color) : Colors.transparent,
-                            width: 1.5,
+                      child: SizedBox(
+                        // As many as fit, spread like the colours above.
+                        width: box.maxWidth / (box.maxWidth / 46).floor(),
+                        height: 48,
+                        child: Center(child: Container(
+                          width: 40,
+                          height: 40,
+                          decoration: BoxDecoration(
+                            color: _iconKey == key ? AppColors.primaryNavy : AppColors.inputFill,
+                            borderRadius: BorderRadius.circular(AppSpacing.iconRadius),
                           ),
-                        ),
-                        child: Icon(
-                          categoryIconData(key),
-                          size: 20,
-                          color: _iconKey == key ? Color(_color) : AppColors.mutedText,
-                        ),
+                          child: Icon(
+                            categoryIconData(key),
+                            size: 18,
+                            color: _iconKey == key ? Colors.white : AppColors.textSecondary,
+                          ),
+                        )),
                       ),
                     ),
-                ],
-              ),
-            ),
-            SafeArea(
-              top: false,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
-                child: SizedBox(
-                  width: double.infinity,
-                  height: 52,
-                  child: ElevatedButton(
-                    onPressed: _saving || _name.text.trim().isEmpty ? null : _save,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.primaryNavy,
-                      foregroundColor: Colors.white,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(AppSpacing.cardRadius),
-                      ),
-                      elevation: 0,
-                    ),
-                    child: Text('Save', style: AppTextStyles.buttonText),
                   ),
-                ),
-              ),
-            ),
-          ],
-        ),
+              ],
+            )),
+          ),
+        ],
       ),
     );
   }

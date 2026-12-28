@@ -3,19 +3,18 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 
 import '../../../core/constants/app_colors.dart';
-import '../../../core/constants/app_spacing.dart';
 import '../../../core/constants/app_text_styles.dart';
+import '../../../core/services/amount_privacy.dart';
+import '../../../core/utils/dates.dart';
+import '../../../core/widgets/app_dialogs.dart';
+import '../../../core/widgets/app_fields.dart';
+import '../../../core/widgets/app_sheet.dart';
+import '../../../core/widgets/page_parts.dart';
 import '../models/chat_conversation_model.dart';
 import '../providers/rag_chat_provider.dart';
 
-Future<void> showChatHistorySheet(BuildContext context) {
-  return showModalBottomSheet<void>(
-    context: context,
-    isScrollControlled: true,
-    backgroundColor: Colors.transparent,
-    builder: (_) => const ChatHistorySheet(),
-  );
-}
+Future<void> showChatHistorySheet(BuildContext context) =>
+    showAppSheet<void>(context, (_) => const ChatHistorySheet());
 
 /// Saved AI conversations: open, rename or delete.
 class ChatHistorySheet extends ConsumerStatefulWidget {
@@ -29,68 +28,41 @@ class _ChatHistorySheetState extends ConsumerState<ChatHistorySheet> {
   @override
   void initState() {
     super.initState();
-    Future.microtask(() => ref.read(chatHistoryProvider.notifier).refresh());
+    Future.microtask(() {
+      if (mounted) ref.read(chatHistoryProvider.notifier).refresh();
+    });
   }
 
   String _groupFor(DateTime t) {
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final day = DateTime(t.year, t.month, t.day);
-    final diff = today.difference(day).inDays;
+    final diff = -daysUntil(t);
     if (diff <= 0) return 'Today';
     if (diff == 1) return 'Yesterday';
     if (diff < 7) return 'Previous 7 days';
     if (diff < 30) return 'Previous 30 days';
-    return DateFormat('MMMM yyyy').format(t);
+    return DateFormat('MMMM yyyy').format(ist(t));
   }
 
   Future<void> _rename(ChatConversationSummary c) async {
-    final controller = TextEditingController(text: c.title);
-    final title = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Rename chat'),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          maxLength: 60,
-          textCapitalization: TextCapitalization.sentences,
-          onSubmitted: (v) => Navigator.pop(ctx, v),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          TextButton(onPressed: () => Navigator.pop(ctx, controller.text), child: const Text('Save')),
-        ],
-      ),
-    );
-    controller.dispose();
-    if (title != null && title.trim().isNotEmpty) {
-      await ref.read(chatHistoryProvider.notifier).rename(c.id, title);
-    }
+    final history = ref.read(chatHistoryProvider.notifier);
+    final title = await showDialog<String>(context: context, builder: (_) => _RenameDialog(title: c.title));
+    if (title != null && title.trim().isNotEmpty) await history.rename(c.id, title);
   }
 
-  Future<bool> _confirmDelete(ChatConversationSummary c) async {
-    return await showDialog<bool>(
-          context: context,
-          builder: (ctx) => AlertDialog(
-            title: const Text('Delete chat?'),
-            content: Text('"${c.title}" will be removed from your chat history.'),
-            actions: [
-              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-              TextButton(
-                onPressed: () => Navigator.pop(ctx, true),
-                child: const Text('Delete', style: TextStyle(color: AppColors.expenseRed)),
-              ),
-            ],
-          ),
-        ) ??
-        false;
+  Future<void> _delete(ChatConversationSummary c, String title) async {
+    final history = ref.read(chatHistoryProvider.notifier);
+    final ok = await confirmDialog(
+      context,
+      title: 'Delete chat?',
+      message: '"$title" will be removed from your chat history.',
+      confirmLabel: 'Delete',
+    );
+    if (ok) await history.delete(c.id);
   }
 
   @override
   Widget build(BuildContext context) {
     final history = ref.watch(chatHistoryProvider);
-    final activeId = ref.watch(ragChatNotifierProvider.select((s) => s.conversationId));
+    final chat = ref.watch(ragChatNotifierProvider);
 
     // Flatten into group headers + rows.
     final rows = <Object>[];
@@ -104,58 +76,37 @@ class _ChatHistorySheetState extends ConsumerState<ChatHistorySheet> {
       rows.add(c);
     }
 
-    return Container(
-      height: MediaQuery.of(context).size.height * 0.8,
-      decoration: const BoxDecoration(
-        color: AppColors.cardSurface,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+    return AppSheet(
+      title: 'Chat history',
+      scrolls: false,
+      titleAction: TextButton(
+        onPressed: chat.isGenerating
+            ? null
+            : () {
+                ref.read(ragChatNotifierProvider.notifier).newChat();
+                Navigator.pop(context);
+              },
+        child: const Text('New chat'),
       ),
       child: Column(
         children: [
-          const SizedBox(height: AppSpacing.md),
-          Container(
-            width: 40,
-            height: 4,
-            decoration: BoxDecoration(
-              color: AppColors.borderLight,
-              borderRadius: BorderRadius.circular(2),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(AppSpacing.screenPadding, AppSpacing.md, 8, AppSpacing.sm),
-            child: Row(
-              children: [
-                Expanded(child: Text('Chat history', style: AppTextStyles.h2)),
-                TextButton.icon(
-                  onPressed: () {
-                    ref.read(ragChatNotifierProvider.notifier).newChat();
-                    Navigator.pop(context);
-                  },
-                  icon: const Icon(Icons.add_comment_rounded, size: 18),
-                  label: const Text('New chat'),
-                ),
-              ],
-            ),
-          ),
-          if (history.error != null)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.screenPadding),
-              child: Text(history.error!, style: AppTextStyles.caption.copyWith(color: AppColors.expenseRed)),
-            ),
+          if (history.error != null && history.items.isNotEmpty)
+            Padding(padding: const EdgeInsets.fromLTRB(16, 4, 16, 8), child: FormError(history.error!)),
           Expanded(
             child: history.isLoading && history.items.isEmpty
-                ? const Center(child: CircularProgressIndicator(color: AppColors.accent))
+                ? const SkeletonList(hero: false)
                 : history.items.isEmpty
-                    ? Center(
-                        child: Padding(
-                          padding: const EdgeInsets.all(AppSpacing.xl),
-                          child: Text(
-                            'No saved chats yet.\nYour conversations with Fiscora AI will appear here.',
-                            textAlign: TextAlign.center,
-                            style: AppTextStyles.bodyMedium.copyWith(color: AppColors.mutedText),
-                          ),
-                        ),
-                      )
+                    ? history.error != null
+                        ? PageMessage.error(
+                            title: "Couldn't load your chats.",
+                            message: history.error,
+                            onAction: () => ref.read(chatHistoryProvider.notifier).refresh(),
+                          )
+                        : const PageMessage(
+                            icon: Icons.chat_bubble_outline_outlined,
+                            title: 'No saved chats yet',
+                            message: 'Your conversations with Fiscora AI will appear here.',
+                          )
                     : RefreshIndicator(
                         onRefresh: () => ref.read(chatHistoryProvider.notifier).refresh(),
                         child: NotificationListener<ScrollNotification>(
@@ -166,65 +117,27 @@ class _ChatHistorySheetState extends ConsumerState<ChatHistorySheet> {
                             return false;
                           },
                           child: ListView.builder(
+                            physics: const AlwaysScrollableScrollPhysics(),
+                            padding: const EdgeInsets.only(bottom: 16),
                             itemCount: rows.length + (history.isLoadingMore ? 1 : 0),
                             itemBuilder: (_, i) {
                               if (i >= rows.length) {
                                 return const Padding(
-                                  padding: EdgeInsets.all(AppSpacing.md),
-                                  child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                                  padding: EdgeInsets.all(16),
+                                  child: Center(
+                                    child: SizedBox(
+                                        width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)),
+                                  ),
                                 );
                               }
                               final row = rows[i];
                               if (row is String) {
                                 return Padding(
-                                  padding: const EdgeInsets.fromLTRB(
-                                    AppSpacing.screenPadding, AppSpacing.md, AppSpacing.screenPadding, 4,
-                                  ),
-                                  child: Text(
-                                    row.toUpperCase(),
-                                    style: AppTextStyles.caption.copyWith(letterSpacing: 1.1),
-                                  ),
+                                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+                                  child: Semantics(header: true, child: Text(row, style: AppTextStyles.labelMedium)),
                                 );
                               }
-                              final c = row as ChatConversationSummary;
-                              return Dismissible(
-                                key: ValueKey(c.id),
-                                direction: DismissDirection.endToStart,
-                                confirmDismiss: (_) => _confirmDelete(c),
-                                onDismissed: (_) => ref.read(chatHistoryProvider.notifier).delete(c.id),
-                                background: Container(
-                                  alignment: Alignment.centerRight,
-                                  padding: const EdgeInsets.only(right: 24),
-                                  color: AppColors.statusOverdueBackground,
-                                  child: const Icon(Icons.delete_outline_rounded, color: AppColors.expenseRed),
-                                ),
-                                child: ListTile(
-                                  selected: c.id == activeId,
-                                  selectedTileColor: AppColors.activeNavBg,
-                                  leading: const Icon(Icons.chat_bubble_outline_rounded, color: AppColors.mutedText),
-                                  title: Text(c.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppTextStyles.h3),
-                                  subtitle: c.preview.isEmpty
-                                      ? null
-                                      : Text(c.preview, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppTextStyles.caption),
-                                  trailing: PopupMenuButton<String>(
-                                    icon: const Icon(Icons.more_vert_rounded, color: AppColors.mutedText),
-                                    onSelected: (v) async {
-                                      if (v == 'rename') await _rename(c);
-                                      if (v == 'delete' && await _confirmDelete(c)) {
-                                        await ref.read(chatHistoryProvider.notifier).delete(c.id);
-                                      }
-                                    },
-                                    itemBuilder: (_) => const [
-                                      PopupMenuItem(value: 'rename', child: Text('Rename')),
-                                      PopupMenuItem(value: 'delete', child: Text('Delete')),
-                                    ],
-                                  ),
-                                  onTap: () {
-                                    ref.read(ragChatNotifierProvider.notifier).loadConversation(c.id, title: c.title);
-                                    Navigator.pop(context);
-                                  },
-                                ),
-                              );
+                              return _chatRow(row as ChatConversationSummary, chat);
                             },
                           ),
                         ),
@@ -234,4 +147,71 @@ class _ChatHistorySheetState extends ConsumerState<ChatHistorySheet> {
       ),
     );
   }
+
+  Widget _chatRow(ChatConversationSummary c, RagChatState chat) {
+    final hidden = ref.watch(hideAmountsProvider);
+    final title = maskAmountsIn(hidden, c.title);
+    final open = c.id == chat.conversationId;
+    return ColoredBox(
+      color: open ? AppColors.activeNavBg : AppColors.cardSurface,
+      child: Material(
+        type: MaterialType.transparency,
+        child: AppRow(
+          title: title,
+          caption: maskAmountsIn(hidden, c.preview.replaceAll('\n', ' ')),
+          captionLines: 2,
+          selected: open,
+          onTap: chat.isGenerating
+              ? null
+              : () {
+                  ref.read(ragChatNotifierProvider.notifier).loadConversation(c.id, title: c.title);
+                  Navigator.pop(context);
+                },
+          trailing: RowMenu(
+            tooltip: 'Options for $title',
+            actions: [
+              (label: 'Rename', onTap: () => _rename(c), danger: false),
+              (label: 'Delete', onTap: () => _delete(c, title), danger: true),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _RenameDialog extends StatefulWidget {
+  final String title;
+  const _RenameDialog({required this.title});
+
+  @override
+  State<_RenameDialog> createState() => _RenameDialogState();
+}
+
+class _RenameDialogState extends State<_RenameDialog> {
+  late final _name = TextEditingController(text: widget.title);
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AppDialog(
+        title: 'Rename chat',
+        actions: [
+          OutlinedButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(context, _name.text), child: const Text('Save')),
+        ],
+        child: AppTextField(
+          label: 'Name',
+          controller: _name,
+          autofocus: true,
+          maxLength: 60,
+          capitalization: TextCapitalization.sentences,
+          textInputAction: TextInputAction.done,
+          onSubmitted: (v) => Navigator.pop(context, v),
+        ),
+      );
 }

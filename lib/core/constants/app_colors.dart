@@ -61,4 +61,19 @@ class AppColors {
   static const Color statusOverdueBackground = Color(0xFFFFEBEE);
   static const Color statusPaid = Color(0xFF7B8399);
   static const Color statusPaidBackground = Color(0xFFF0F2F6);
+
+  // ── Semantic aliases (design/DESIGN.md 3.1) ───────
+  /// All secondary text and icons. [mutedText] is too light for text.
+  static const Color textSecondary = Color(0xFF5B6480);
+
+  /// Text links and the focus ring. [accent] is for chart series only.
+  static const Color linkText = Color(0xFF2460C0);
+
+  static const Color warningText = Color(0xFF8A5A00);
+  static const Color warningBg = Color(0xFFFFF3E0);
+  static const Color dangerBg = Color(0xFFFFEBEE);
+  static const Color successBg = Color(0xFFE8F5E9);
+
+  /// Form field outline: needs 3:1 against white.
+  static const Color fieldBorder = mutedText;
 }

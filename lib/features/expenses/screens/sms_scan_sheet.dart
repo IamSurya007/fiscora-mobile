@@ -1,36 +1,48 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:intl/intl.dart';
+import 'package:permission_handler/permission_handler.dart' show openAppSettings;
+
 import '../../../core/constants/app_colors.dart';
-import '../../../core/constants/app_text_styles.dart';
 import '../../../core/constants/app_spacing.dart';
-import '../../../core/services/sms_parser_service.dart';
-import '../../../core/services/sms_import_service.dart';
-import '../../../core/sync/sync_engine.dart';
+import '../../../core/constants/app_text_styles.dart';
 import '../../../core/providers/repository_providers.dart';
+import '../../../core/services/amount_privacy.dart';
+import '../../../core/services/sms_import_service.dart';
+import '../../../core/services/sms_parser_service.dart';
+import '../../../core/sync/sync_engine.dart';
+import '../../../core/utils/dates.dart';
+import '../../../core/widgets/app_controls.dart';
+import '../../../core/widgets/app_dialogs.dart';
+import '../../../core/widgets/app_sheet.dart';
+import '../../../core/widgets/page_parts.dart';
 
-enum _ScanPhase { syncing, scanning, done }
+enum _ScanPhase { syncing, scanning, denied, failed, done }
 
+/// Finds transactions in the SMS inbox and imports the ones left ticked.
 class SmsScanSheet extends ConsumerStatefulWidget {
-  const SmsScanSheet({super.key});
+  /// Replaced in tests.
+  final SmsParserService? parser;
+  final Future<bool> Function()? sync;
+  const SmsScanSheet({super.key, this.parser, this.sync});
 
   @override
   ConsumerState<SmsScanSheet> createState() => _SmsScanSheetState();
 }
 
 class _SmsScanSheetState extends ConsumerState<SmsScanSheet> {
-  final _smsService = SmsParserService();
-  List<ParsedSms> _detectedTransactions = [];
+  late final _parser = widget.parser ?? SmsParserService();
+  List<ParsedSms> _found = [];
   List<ParsedSms> _allParsed = [];
-  Set<int> _selectedIndices = {};
-  _ScanPhase _phase = _ScanPhase.syncing;
-  bool _permissionDenied = false;
-  bool _syncIncomplete = false;
-  String? _error;
+  Set<int> _selected = {};
 
-  bool get _isLoading => _phase != _ScanPhase.done;
+  /// Look like something that was already added by hand.
+  Set<int> _duplicates = {};
+  _ScanPhase _phase = _ScanPhase.syncing;
+  bool _blocked = false;
+  bool _syncIncomplete = false;
 
   SmsImportService get _importer => SmsImportService(
         ref.read(expenseRepositoryProvider),
@@ -40,23 +52,21 @@ class _SmsScanSheetState extends ConsumerState<SmsScanSheet> {
   @override
   void initState() {
     super.initState();
-    _scanInbox();
+    _scan();
   }
 
-  Future<void> _scanInbox() async {
+  Future<void> _scan() async {
     setState(() {
       _phase = _ScanPhase.syncing;
-      _permissionDenied = false;
       _syncIncomplete = false;
-      _error = null;
     });
 
-    final permissionsGranted = await _smsService.requestPermissions();
-    if (!permissionsGranted) {
+    if (!await _parser.requestPermissions()) {
+      final blocked = await _parser.isBlocked();
       if (mounted) {
         setState(() {
-          _phase = _ScanPhase.done;
-          _permissionDenied = true;
+          _phase = _ScanPhase.denied;
+          _blocked = blocked;
         });
       }
       return;
@@ -67,7 +77,7 @@ class _SmsScanSheetState extends ConsumerState<SmsScanSheet> {
     // server; scanning before that finishes would offer every old SMS again.
     bool synced;
     try {
-      synced = await SyncEngine.instance.syncNow().timeout(const Duration(seconds: 90));
+      synced = await (widget.sync ?? SyncEngine.instance.syncNow)().timeout(const Duration(seconds: 90));
     } on TimeoutException {
       synced = false;
     }
@@ -78,43 +88,44 @@ class _SmsScanSheetState extends ConsumerState<SmsScanSheet> {
     });
 
     try {
-      final parsedList = await _smsService.scanInbox();
-      final uniqueParsedList = await _importer.filterNew(parsedList);
-      _allParsed = parsedList;
-      if (uniqueParsedList.isEmpty) await _importer.reconcileBalances(parsedList);
+      final parsed = await _parser.scanInbox();
+      final fresh = await _importer.filterNew(parsed);
+      final maybe = await _importer.possibleDuplicates(fresh);
+      _allParsed = parsed;
+      if (fresh.isEmpty) await _importer.reconcileBalances(parsed);
       if (!mounted) return;
       setState(() {
-        _detectedTransactions = uniqueParsedList;
-        _selectedIndices = Set.from(List.generate(uniqueParsedList.length, (i) => i));
+        _found = fresh;
+        _duplicates = {for (final (i, t) in fresh.indexed) if (maybe.contains(t.dedupKey)) i};
+        _selected = {for (var i = 0; i < fresh.length; i++) if (!_duplicates.contains(i)) i};
         _phase = _ScanPhase.done;
       });
-    } on SmsScanException catch (e) {
+    } catch (e) {
+      if (kDebugMode) debugPrint('SMS scan failed: $e');
       if (!mounted) return;
       setState(() {
-        _detectedTransactions = [];
-        _error = e.message;
-        _phase = _ScanPhase.done;
+        _found = [];
+        _phase = _ScanPhase.failed;
       });
     }
   }
 
-  void _importSelected() {
-    if (_selectedIndices.isEmpty) return;
+  void _import() {
+    if (_selected.isEmpty) return;
 
     // Oldest first, so balances end on the newest message.
-    final selectedTxns = _selectedIndices.map((i) => _detectedTransactions[i]).toList()
-      ..sort((a, b) => a.date.compareTo(b.date));
+    final chosen = [for (final i in _selected) _found[i]]..sort((a, b) => a.date.compareTo(b.date));
     final allParsed = _allParsed;
     final messenger = ScaffoldMessenger.of(context);
     final importer = _importer;
 
-    // Close modal immediately; the writes run in the background.
+    // Close at once; the writes run in the background.
     Navigator.pop(context);
 
     Future.microtask(() async {
       var imported = 0;
       var failed = 0;
-      for (final txn in selectedTxns) {
+      for (final txn in chosen) {
         try {
           // Only parsed fields leave the phone; the SMS text itself is not stored.
           final saved = await importer.import(txn, note: 'Imported from SMS');
@@ -130,314 +141,150 @@ class _SmsScanSheetState extends ConsumerState<SmsScanSheet> {
         debugPrint('Balance update after the scan failed: $e');
       }
 
-      if (failed > 0) {
-        messenger.showSnackBar(SnackBar(
-          content: Text('Imported $imported, could not save $failed. Scan again to retry.'),
-          backgroundColor: AppColors.expenseRed,
-          behavior: SnackBarBehavior.floating,
-        ));
-        return;
-      }
-      final skipped = selectedTxns.length - imported;
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text(
-            imported == 0
-                ? 'Nothing new to import — these transactions are already saved.'
-                : 'Imported $imported transaction${imported == 1 ? '' : 's'} from SMS'
-                    '${skipped > 0 ? ' ($skipped already saved)' : ''}',
-          ),
-          backgroundColor: imported == 0 ? AppColors.primaryNavy : AppColors.incomeGreen,
-          behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          duration: const Duration(seconds: 4),
-        ),
+      final skipped = chosen.length - imported - failed;
+      toastOn(
+        messenger,
+        failed > 0
+            ? "Imported $imported, couldn't save $failed. Scan again to retry."
+            : imported == 0
+                ? 'Nothing new to import. These are already saved.'
+                : 'Imported $imported transaction${imported == 1 ? '' : 's'}'
+                    '${skipped > 0 ? ', $skipped already saved' : ''}',
       );
     });
   }
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      height: MediaQuery.of(context).size.height * 0.85,
-      decoration: const BoxDecoration(
-        color: AppColors.pageBackground,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-      ),
-      child: Column(
-        children: [
-          const SizedBox(height: AppSpacing.md),
-          // Drag handle
-          Center(
-            child: Container(
-              width: 40,
-              height: 4,
-              decoration: BoxDecoration(
-                color: AppColors.borderLight,
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-          ),
-          const SizedBox(height: AppSpacing.md),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.screenPadding),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text('Scan SMS Inbox', style: AppTextStyles.h1),
-                if (_detectedTransactions.isNotEmpty && !_isLoading)
-                  TextButton(
-                    onPressed: () {
-                      setState(() {
-                        if (_selectedIndices.length == _detectedTransactions.length) {
-                          _selectedIndices.clear();
-                        } else {
-                          _selectedIndices =
-                              Set.from(List.generate(_detectedTransactions.length, (i) => i));
-                        }
-                      });
-                    },
-                    child: Text(
-                      _selectedIndices.length == _detectedTransactions.length
-                          ? 'Deselect All'
-                          : 'Select All',
-                      style: AppTextStyles.labelBold.copyWith(color: AppColors.accent),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-          const SizedBox(height: AppSpacing.md),
-
-          if (_syncIncomplete && !_isLoading && !_permissionDenied)
-            Container(
-              width: double.infinity,
-              margin: const EdgeInsets.fromLTRB(
-                AppSpacing.screenPadding, 0, AppSpacing.screenPadding, AppSpacing.md,
-              ),
-              padding: const EdgeInsets.all(AppSpacing.sm + 4),
-              decoration: BoxDecoration(
-                color: const Color(0xFFFFF3E0),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Text(
-                'Couldn\'t reach the server to check your saved transactions. '
-                'Some of these may already be in Fiscora. Check before importing.',
-                style: AppTextStyles.caption.copyWith(color: const Color(0xFF8A4B00)),
-              ),
-            ),
-
-          Expanded(
-            child: _buildBody(),
-          ),
-
-          // Import Button
-          if (_detectedTransactions.isNotEmpty && !_isLoading)
-            Padding(
-              padding: const EdgeInsets.all(AppSpacing.screenPadding),
-              child: SizedBox(
-                width: double.infinity,
-                height: 54,
-                child: ElevatedButton(
-                  onPressed: _selectedIndices.isEmpty ? null : _importSelected,
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.primaryNavy,
-                    foregroundColor: Colors.white,
-                    disabledBackgroundColor: AppColors.borderLight,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(AppSpacing.cardRadius),
-                    ),
-                    elevation: 0,
-                  ),
-                  child: Text(
-                    'Import Selected (${_selectedIndices.length})',
-                    style: AppTextStyles.buttonText,
-                  ),
-                ),
-              ),
-            ),
-        ],
-      ),
+    final showing = _phase == _ScanPhase.done && _found.isNotEmpty;
+    final all = _selected.length == _found.length;
+    return AppSheet(
+      title: 'Scan SMS',
+      scrolls: false,
+      padding: EdgeInsets.zero,
+      titleAction: showing
+          ? TextButton(
+              onPressed: () => setState(() => _selected = all ? {} : {for (var i = 0; i < _found.length; i++) i}),
+              child: Text(all ? 'Clear all' : 'Select all'),
+            )
+          : null,
+      footer: showing
+          ? SaveButton(
+              label: _selected.isEmpty ? 'Import' : 'Import ${_selected.length}',
+              onPressed: _selected.isEmpty ? null : _import,
+            )
+          : null,
+      child: _body(),
     );
   }
 
-  Widget _buildBody() {
-    if (_isLoading) {
-      return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
+  Widget _body() {
+    switch (_phase) {
+      case _ScanPhase.syncing:
+      case _ScanPhase.scanning:
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const CircularProgressIndicator(color: AppColors.accent),
-            const SizedBox(height: AppSpacing.md),
-            Text(
-              _phase == _ScanPhase.syncing
-                  ? 'Syncing your saved transactions…'
-                  : 'Scanning your SMS inbox…',
-              style: AppTextStyles.bodyMedium.copyWith(color: AppColors.mutedText),
-            ),
-          ],
-        ),
-      );
-    }
-
-    if (_error != null) {
-      return Padding(
-        padding: const EdgeInsets.all(AppSpacing.xl),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            const Icon(Icons.error_outline_rounded, size: 48, color: AppColors.expenseRed),
-            const SizedBox(height: AppSpacing.md),
-            Text('Could not scan SMS', style: AppTextStyles.h2),
-            const SizedBox(height: AppSpacing.sm),
-            Text(
-              _error!,
-              textAlign: TextAlign.center,
-              style: AppTextStyles.bodyMedium.copyWith(color: AppColors.mutedText),
-            ),
-            const SizedBox(height: AppSpacing.lg),
-            OutlinedButton(onPressed: _scanInbox, child: const Text('Try Again')),
-          ],
-        ),
-      );
-    }
-
-    if (_permissionDenied) {
-      return Padding(
-        padding: const EdgeInsets.all(AppSpacing.xl),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            const Icon(Icons.sms_failed_rounded, size: 48, color: AppColors.mutedText),
-            const SizedBox(height: AppSpacing.md),
-            Text('SMS Permission Required', style: AppTextStyles.h2),
-            const SizedBox(height: AppSpacing.sm),
-            Text(
-              'Fiscora needs SMS permission to auto-detect and sync your bank transaction history.',
-              textAlign: TextAlign.center,
-              style: AppTextStyles.bodyMedium.copyWith(color: AppColors.mutedText),
-            ),
-            const SizedBox(height: AppSpacing.lg),
-            ElevatedButton(
-              onPressed: _scanInbox,
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.accent,
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            Semantics(
+              liveRegion: true,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                child: Text(
+                  _phase == _ScanPhase.syncing ? 'Checking what is already saved…' : 'Reading your messages…',
+                  style: AppTextStyles.label,
+                ),
               ),
-              child: const Text('Grant Permission'),
             ),
+            const Expanded(child: SkeletonList(hero: false)),
           ],
-        ),
-      );
-    }
-
-    if (_detectedTransactions.isEmpty) {
-      return Padding(
-        padding: const EdgeInsets.all(AppSpacing.xl),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            const Icon(Icons.search_off_rounded, size: 48, color: AppColors.mutedText),
-            const SizedBox(height: AppSpacing.md),
-            Text('No Transactions Detected', style: AppTextStyles.h2),
-            const SizedBox(height: AppSpacing.sm),
-            Text(
-              'We scanned your recent messages but couldn\'t find any matching Indian bank or UPI formats.',
-              textAlign: TextAlign.center,
-              style: AppTextStyles.bodyMedium.copyWith(color: AppColors.mutedText),
-            ),
-            const SizedBox(height: AppSpacing.lg),
-            OutlinedButton(
-              onPressed: _scanInbox,
-              child: const Text('Scan Again'),
-            ),
-          ],
-        ),
-      );
-    }
-
-    return ListView.builder(
-      itemCount: _detectedTransactions.length,
-      padding: const EdgeInsets.symmetric(horizontal: AppSpacing.screenPadding),
-      itemBuilder: (context, index) {
-        final txn = _detectedTransactions[index];
-        final isSelected = _selectedIndices.contains(index);
-
-        return Card(
-          margin: const EdgeInsets.only(bottom: AppSpacing.sm),
-          color: AppColors.cardSurface,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-            side: BorderSide(
-              color: isSelected ? AppColors.accent : AppColors.borderLight,
-              width: isSelected ? 1.5 : 1.0,
-            ),
-          ),
-          child: CheckboxListTile(
-            value: isSelected,
-            onChanged: (val) {
-              setState(() {
-                if (val == true) {
-                  _selectedIndices.add(index);
-                } else {
-                  _selectedIndices.remove(index);
-                }
-              });
-            },
-            activeColor: AppColors.accent,
-            checkColor: Colors.white,
-            controlAffinity: ListTileControlAffinity.trailing,
-            title: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Expanded(
-                  child: Text(
-                    txn.merchant,
-                    style: AppTextStyles.h3,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                Text(
-                  '₹${txn.amount.toStringAsFixed(2)}',
-                  style: AppTextStyles.amountStyle(isDebit: txn.isDebit),
-                ),
-              ],
-            ),
-            subtitle: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const SizedBox(height: 4),
-                Text(
-                  txn.body,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppTextStyles.caption.copyWith(fontSize: 10),
-                ),
-                const SizedBox(height: 6),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Expanded(
-                      child: Text(
-                        txn.account,
-                        style: AppTextStyles.caption.copyWith(fontWeight: FontWeight.bold),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      DateFormat('d MMM yyyy, h:mm a').format(txn.date),
-                      style: AppTextStyles.caption,
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
         );
-      },
+      case _ScanPhase.denied:
+        return PageMessage(
+          icon: Icons.sms_outlined,
+          title: 'SMS access is off',
+          message: _blocked
+              ? 'Turn on SMS for Fiscora in your phone settings, then scan again.'
+              : 'Fiscora needs it to find bank and card messages. They are read on this phone.',
+          actionLabel: _blocked ? 'Open settings' : 'Allow SMS access',
+          onAction: _blocked ? openAppSettings : _scan,
+        );
+      case _ScanPhase.failed:
+        return PageMessage.error(title: "Couldn't read your messages.", onAction: _scan);
+      case _ScanPhase.done:
+        break;
+    }
+    if (_found.isEmpty) {
+      return PageMessage(
+        icon: Icons.search_off_outlined,
+        title: 'Nothing new found',
+        message: 'There are no new bank, card or UPI messages to import.',
+        actionLabel: 'Scan again',
+        onAction: _scan,
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (_syncIncomplete)
+          Container(
+            margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(color: AppColors.warningBg, borderRadius: BorderRadius.circular(12)),
+            child: Text(
+              "Couldn't check your saved transactions with the server. Some of these may already be in Fiscora.",
+              style: AppTextStyles.caption.copyWith(color: AppColors.warningText),
+            ),
+          ),
+        Expanded(
+          child: ListView.separated(
+            padding: const EdgeInsets.only(bottom: 8),
+            itemCount: _found.length,
+            separatorBuilder: (_, __) => const RowDivider(),
+            itemBuilder: (_, i) => _row(i),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _row(int i) {
+    final t = _found[i];
+    final money = ref.watch(moneyProvider);
+    final checked = _selected.contains(i);
+    final amount = money(t.amount);
+    void toggle() => setState(() => _selected = checked ? ({..._selected}..remove(i)) : {..._selected, i});
+    return Semantics(
+      container: true,
+      checked: checked,
+      label: spokenAmounts('${t.merchant}, ${t.isDebit ? 'spent' : 'received'} $amount, ${spokenDate(t.date)}, ${t.account}'
+          '${_duplicates.contains(i) ? ', possible duplicate' : ''}'),
+      onTap: toggle,
+      excludeSemantics: true,
+      child: AppRow(
+        leading: SizedBox.square(
+          dimension: AppSpacing.rowIcon,
+          child: Checkbox(value: checked, onChanged: (_) => toggle()),
+        ),
+        title: t.merchant,
+        value: !t.isDebit && !money.hidden ? '+$amount' : amount,
+        valueColor: t.isDebit ? null : AppColors.incomeGreen,
+        caption: '${shortDate(t.date)}, ${timeOfDay(t.date)}, ${t.account}',
+        below: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (_duplicates.contains(i))
+              Text(
+                'Possible duplicate. You added the same amount by hand.',
+                style: AppTextStyles.caption.copyWith(color: AppColors.warningText),
+              ),
+            // Banks write amounts in many ways, so a hidden message is hidden
+            // as a whole.
+            if (!money.hidden)
+              Text(t.body, style: AppTextStyles.caption, maxLines: 2, overflow: TextOverflow.ellipsis),
+          ],
+        ),
+        onTap: toggle,
+      ),
     );
   }
 }

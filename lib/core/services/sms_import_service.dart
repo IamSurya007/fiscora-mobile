@@ -34,6 +34,22 @@ class SmsImportService {
     return result;
   }
 
+  /// Keys of [txns] that look like something the user already typed in: a
+  /// manual entry for the same amount within a day. They may still be separate
+  /// payments, so the scan offers them unticked instead of dropping them.
+  Future<Set<String>> possibleDuplicates(List<ParsedSms> txns) async {
+    final result = <String>{};
+    for (final txn in txns) {
+      final near = await _expenseRepo.findExpensesNear(
+        amount: txn.isDebit ? txn.amount : -txn.amount,
+        date: txn.date,
+        window: const Duration(days: 1),
+      );
+      if (near.any((e) => e.source == 'manual')) result.add(txn.dedupKey);
+    }
+    return result;
+  }
+
   /// A UPI app notification and a bank SMS for the same payment arrive
   /// within seconds of each other; this is how far apart they may be.
   static const crossSourceWindow = Duration(minutes: 10);

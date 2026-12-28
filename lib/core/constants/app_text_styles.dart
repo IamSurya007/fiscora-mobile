@@ -1,144 +1,82 @@
 import 'package:flutter/material.dart';
 import 'app_colors.dart';
 
-/// Fiscora typography system — uses the locally bundled Inter font.
-/// Zero network calls. Works fully offline.
-/// Font weights declared in pubspec.yaml: 300 / 400 / 500 / 600 / 700 / 800.
+/// Fiscora typography — the bundled Inter font, weights 400, 500 and 600 only.
+/// Roles and sizes are in design/DESIGN.md 3.2.
 class AppTextStyles {
   AppTextStyles._();
 
-  // ── Shared base — all styles inherit this ──────────────────────────────
   static const String _family = 'Inter';
 
-  static TextStyle _style({
-    required double fontSize,
-    required FontWeight weight,
+  // Letter spacing is always set: left out, Material's own +0.25 to +0.5
+  // leaks in and long names shorten early.
+  static TextStyle _style(
+    double size,
+    double line,
+    FontWeight weight, {
     Color color = AppColors.primaryNavy,
-    double? letterSpacing,
-    double? height,
+    double letterSpacing = 0,
   }) =>
       TextStyle(
         fontFamily: _family,
-        fontSize: fontSize,
+        fontSize: size,
+        height: line / size,
         fontWeight: weight,
         color: color,
         letterSpacing: letterSpacing,
-        height: height,
+        fontFeatures: const [FontFeature.tabularFigures()],
+        leadingDistribution: TextLeadingDistribution.even,
       );
 
-  // ── Display / Balance ──────────────────────────────────────────────────
-  static TextStyle get balanceLarge => _style(
-        fontSize: 42,
-        weight: FontWeight.w800,
-        letterSpacing: -1.5,
-        height: 1.0,
+  /// The one main number of a screen.
+  static TextStyle get balanceLarge => _style(32, 38, FontWeight.w600, letterSpacing: -0.64);
+  static TextStyle get balanceMedium => h1;
+
+  /// Page title of a tab.
+  static TextStyle get h1 => _style(22, 28, FontWeight.w600, letterSpacing: -0.22);
+
+  /// Sheet, dialog and pushed screen title.
+  static TextStyle get h2 => _style(17, 24, FontWeight.w600);
+
+  /// Row title and row amount.
+  static TextStyle get h3 => _style(15, 20, FontWeight.w500);
+  static TextStyle get statValue => _style(15, 20, FontWeight.w600);
+
+  static TextStyle get bodyMedium => _style(14, 20, FontWeight.w400);
+  static TextStyle get bodySecondary => _style(14, 20, FontWeight.w400, color: AppColors.textSecondary);
+  static TextStyle get buttonText => _style(14, 20, FontWeight.w500);
+
+  static TextStyle get label => _style(13, 18, FontWeight.w400, color: AppColors.textSecondary);
+
+  /// Card titles, field labels and chips.
+  static TextStyle get labelMedium => _style(13, 18, FontWeight.w500, color: AppColors.textSecondary);
+
+  static TextStyle get caption => _style(12, 16, FontWeight.w400, color: AppColors.textSecondary);
+  static TextStyle get captionMedium => _style(12, 16, FontWeight.w500, color: AppColors.textSecondary);
+
+  static TextStyle navLabel({required bool selected}) => _style(
+        10,
+        13,
+        selected ? FontWeight.w600 : FontWeight.w500,
+        color: selected ? AppColors.primaryNavy : AppColors.textSecondary,
       );
 
-  static TextStyle get balanceMedium => _style(
-        fontSize: 28,
-        weight: FontWeight.w700,
-        letterSpacing: -0.5,
-      );
-
-  // ── Headings ──────────────────────────────────────────────────────────
-  static TextStyle get h1 => _style(
-        fontSize: 24,
-        weight: FontWeight.w700,
-        letterSpacing: -0.3,
-      );
-
-  static TextStyle get h2 => _style(
-        fontSize: 18,
-        weight: FontWeight.w700,
-        letterSpacing: -0.2,
-      );
-
-  static TextStyle get h3 => _style(
-        fontSize: 15,
-        weight: FontWeight.w600,
-      );
-
-  // ── Body ──────────────────────────────────────────────────────────────
-  static TextStyle get bodyMedium => _style(
-        fontSize: 14,
-        weight: FontWeight.w400,
-        height: 1.5,
-      );
-
-  static TextStyle get bodySmall => _style(
-        fontSize: 12,
-        weight: FontWeight.w400,
-        color: AppColors.mutedText,
-        height: 1.4,
-      );
-
-  // ── Labels / Captions ─────────────────────────────────────────────────
-  static TextStyle get label => _style(
-        fontSize: 12,
-        weight: FontWeight.w500,
-        color: AppColors.mutedText,
-        letterSpacing: 0.2,
-
-      );
-
-  static TextStyle get labelBold => _style(
-        fontSize: 12,
-        weight: FontWeight.w700,
-        letterSpacing: 0.3,
-      );
-
-  static TextStyle get caption => _style(
-        fontSize: 11,
-        weight: FontWeight.w400,
-        color: AppColors.mutedText,
-      );
-
-  // ── Amount ────────────────────────────────────────────────────────────
-  static TextStyle amountStyle({required bool isDebit, double fontSize = 15}) =>
-      _style(
-        fontSize: fontSize,
-        weight: FontWeight.w700,
-        color: isDebit ? AppColors.expenseRed : AppColors.incomeGreen,
-        letterSpacing: -0.3,
-      );
-
-  // ── Buttons ───────────────────────────────────────────────────────────
-  static TextStyle get buttonText => _style(
-        fontSize: 15,
-        weight: FontWeight.w600,
-        letterSpacing: 0.2,
-        color: AppColors.loginOffWhite
-      );
-
-  // ── Greeting ──────────────────────────────────────────────────────────
-  static TextStyle get greeting => _style(
-        fontSize: 15,
-        weight: FontWeight.w500,
-        color: AppColors.mutedText,
-      );
-
-  // ── Full ThemeData text theme ─────────────────────────────────────────
-  /// Pass this to [ThemeData.textTheme] in main.dart. Replaces the
-  /// GoogleFonts.interTextTheme() call — no network required.
+  /// Every Material role, so no default weight or spacing leaks in.
   static TextTheme get textTheme => TextTheme(
-        displayLarge: _style(
-            fontSize: 57, weight: FontWeight.w700, letterSpacing: -0.25),
-        displayMedium: _style(
-            fontSize: 45, weight: FontWeight.w700, letterSpacing: -0.25),
-        displaySmall: _style(fontSize: 36, weight: FontWeight.w700),
+        displayLarge: balanceLarge,
+        displayMedium: balanceLarge,
+        displaySmall: balanceLarge,
         headlineLarge: h1,
-        headlineMedium: h2,
-        headlineSmall: h3,
-        titleLarge: _style(
-            fontSize: 22, weight: FontWeight.w700, letterSpacing: -0.2),
-        titleMedium: _style(
-            fontSize: 16, weight: FontWeight.w600, letterSpacing: -0.1),
-        titleSmall: _style(fontSize: 14, weight: FontWeight.w600),
+        headlineMedium: h1,
+        headlineSmall: h1,
+        titleLarge: h2,
+        titleMedium: h3,
+        titleSmall: labelMedium,
         bodyLarge: bodyMedium,
-        bodyMedium: bodySmall,
+        bodyMedium: bodyMedium,
         bodySmall: caption,
         labelLarge: buttonText,
-        labelMedium: label,
+        labelMedium: labelMedium,
         labelSmall: caption,
       );
 }

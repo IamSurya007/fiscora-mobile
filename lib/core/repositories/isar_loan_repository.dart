@@ -15,9 +15,10 @@ class IsarLoanRepository implements ILoanRepository {
   Stream<List<Loan>> watchLoans() {
     return _isar.loanCollections
         .where()
-        .isDeletedEqualTo(false)
         .sortByCreatedAtDesc()
         .watch(fireImmediately: true)
+        // Not part of the query: that is not told when a record is deleted.
+        .map((all) => all.where((r) => !r.isDeleted))
         .map((list) => list.map((l) => l.toDomain()).toList());
   }
 

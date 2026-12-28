@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_sms_inbox/flutter_sms_inbox.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -132,6 +133,10 @@ class SmsParserService {
     return smsStatus.isGranted;
   }
 
+  /// Whether SMS access was refused for good: Android no longer asks, so it can
+  /// only be turned on in the system settings.
+  Future<bool> isBlocked() => Permission.sms.isPermanentlyDenied;
+
   /// Messages older than this are only read when they are among the newest
   /// [_alwaysScan]: a busy inbox (OTPs, offers) must not hide last month.
   static const _scanWindow = Duration(days: 180);
@@ -168,7 +173,8 @@ class SmsParserService {
       }
       return transactions;
     } catch (e) {
-      throw SmsScanException('Could not read your SMS inbox: $e');
+      if (kDebugMode) debugPrint('Reading the SMS inbox failed: $e');
+      throw SmsScanException("Couldn't read the messages on this phone. Try again.");
     }
   }
 

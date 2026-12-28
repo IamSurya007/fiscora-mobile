@@ -1,3 +1,4 @@
+import 'package:fiscora/core/constants/app_text_styles.dart';
 import 'dart:async';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
@@ -38,7 +39,7 @@ class AuthGate extends ConsumerWidget {
           );
         }
         if (snapshot.connectionState == ConnectionState.waiting) {
-          return const _SplashScreen();
+          return const SplashScreen();
         }
         return const LoginScreen();
       },
@@ -208,7 +209,7 @@ class _AuthenticatedAppState extends ConsumerState<_AuthenticatedApp> {
 
   @override
   Widget build(BuildContext context) {
-    if (!_ready) return const _SplashScreen();
+    if (!_ready) return const SplashScreen();
     if (_needsOnboarding) {
       return OnboardingScreen(onDone: () async {
         await ref.read(userRepositoryProvider).markOnboarded(widget.user.uid);
@@ -219,86 +220,26 @@ class _AuthenticatedAppState extends ConsumerState<_AuthenticatedApp> {
   }
 }
 
-// ─────────────────────────────────────────────
-// Splash shown while Firebase initialises / seeding runs
-// ─────────────────────────────────────────────
-
 /// Shown while post-sign-in setup runs. Continues the native launch screen
-/// (same navy and logo), then eases in the wordmark and a slim progress bar
-/// so the hand-off from the system splash is seamless.
-class _SplashScreen extends StatefulWidget {
-  const _SplashScreen();
+/// (same colour, logo in the same place), so the hand-over is not visible.
+class SplashScreen extends StatelessWidget {
+  const SplashScreen({super.key});
 
   @override
-  State<_SplashScreen> createState() => _SplashScreenState();
-}
-
-class _SplashScreenState extends State<_SplashScreen> with SingleTickerProviderStateMixin {
-  static const _navy = Color(0xFF0A2540);
-  late final AnimationController _c = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 900),
-  )..forward();
-
-  @override
-  void dispose() {
-    _c.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final reduceMotion = MediaQuery.of(context).disableAnimations;
-    final logoScale = Tween(begin: 1.0, end: 0.86)
-        .animate(CurvedAnimation(parent: _c, curve: const Interval(0, 0.6, curve: Curves.easeOutCubic)));
-    final textFade = CurvedAnimation(parent: _c, curve: const Interval(0.35, 1, curve: Curves.easeOut));
-
-    return Scaffold(
-      backgroundColor: _navy,
-      body: Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ScaleTransition(
-              scale: reduceMotion ? const AlwaysStoppedAnimation(0.86) : logoScale,
-              child: Image.asset('assets/images/splash_logo.png', width: 220, height: 220),
-            ),
-            FadeTransition(
-              opacity: reduceMotion ? const AlwaysStoppedAnimation(1.0) : textFade,
-              child: Column(
-                children: [
-                  const Text(
-                    'Fiscora',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 28,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: -0.5,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    'Your money, in one place',
-                    style: TextStyle(color: Colors.white.withValues(alpha: 0.6), fontSize: 13),
-                  ),
-                  const SizedBox(height: 32),
-                  SizedBox(
-                    width: 120,
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(2),
-                      child: LinearProgressIndicator(
-                        minHeight: 3,
-                        color: const Color(0xFF007BFF),
-                        backgroundColor: Colors.white.withValues(alpha: 0.12),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
+  Widget build(BuildContext context) => Scaffold(
+        body: Semantics(
+          label: 'Fiscora is opening',
+          excludeSemantics: true,
+          // A page's body is not stretched: without this the logo would sit in
+          // the top left corner.
+          child: Center(child: Stack(
+            alignment: Alignment.center,
+            children: [
+              Image.asset('assets/images/splash_logo.png', width: 256, height: 256),
+              // Below the logo's own margin, without moving the logo itself.
+              Transform.translate(offset: const Offset(0, 84), child: Text('Fiscora', style: AppTextStyles.h1)),
+            ],
+          )),
         ),
-      ),
-    );
-  }
+      );
 }

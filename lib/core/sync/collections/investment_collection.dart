@@ -1,5 +1,6 @@
 import 'package:isar_plus/isar_plus.dart';
 import '../../../../features/investments/models/investment_model.dart';
+import '../../utils/dates.dart';
 import '../sync_metadata.dart';
 
 part 'investment_collection.g.dart';
@@ -78,8 +79,8 @@ class InvestmentCollection with SyncMetadataMixin {
       'maturityAmount': maturityAmount,
       'currentValue': currentValue,
       'durationMonths': durationMonths,
-      'startDate': "${startDate.year.toString().padLeft(4, '0')}-${startDate.month.toString().padLeft(2, '0')}-${startDate.day.toString().padLeft(2, '0')}", // YYYY-MM-DD
-      'maturityDate': "${maturityDate.year.toString().padLeft(4, '0')}-${maturityDate.month.toString().padLeft(2, '0')}-${maturityDate.day.toString().padLeft(2, '0')}", // YYYY-MM-DD
+      'startDate': dayText(startDate),
+      'maturityDate': dayText(maturityDate),
       'institution': institution,
     };
   }

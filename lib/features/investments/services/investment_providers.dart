@@ -9,30 +9,46 @@ final investmentsStreamProvider = StreamProvider<List<Investment>>((ref) {
   return ref.watch(investmentRepositoryProvider).watchInvestments();
 });
 
-/// Mutates investments via [IInvestmentRepository].
+/// [opened] as it is now: a form may have been open while a change arrived.
+Investment liveInvestment(WidgetRef ref, Investment opened) =>
+    (ref.read(investmentsStreamProvider).valueOrNull ?? const <Investment>[]).where((i) => i.id == opened.id).firstOrNull ??
+    opened;
+
+/// Mutates investments via [IInvestmentRepository]. Each method returns whether it
+/// was saved, so a form can stay open and say so when it wasn't.
 class InvestmentNotifier extends StateNotifier<AsyncValue<void>> {
   InvestmentNotifier(this._repo) : super(const AsyncValue.data(null));
 
   final IInvestmentRepository _repo;
 
-  Future<void> addInvestment(Investment investment) async {
+  Future<bool> addInvestment(Investment investment) async {
     try {
       await _repo.addInvestment(investment);
+      return true;
     } catch (e, st) {
       state = AsyncValue.error(e, st);
+      return false;
     }
   }
 
-  Future<void> updateInvestment(Investment investment) async {
+  Future<bool> updateInvestment(Investment investment) async {
     try {
       await _repo.updateInvestment(investment);
+      return true;
     } catch (e, st) {
       state = AsyncValue.error(e, st);
+      return false;
     }
   }
 
-  Future<void> deleteInvestment(String id) async {
-    await _repo.deleteInvestment(id);
+  Future<bool> deleteInvestment(String id) async {
+    try {
+      await _repo.deleteInvestment(id);
+      return true;
+    } catch (e, st) {
+      state = AsyncValue.error(e, st);
+      return false;
+    }
   }
 }
 

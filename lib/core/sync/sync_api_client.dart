@@ -100,6 +100,8 @@ class SyncApiClient {
       final response = await _dio.post(
         '/sync/$entityType/batch',
         data: {'operations': operations},
+        // A connected but busy server needs longer than an unreachable one.
+        options: Options(receiveTimeout: const Duration(seconds: 60)),
       );
       if (response.statusCode == 200 || response.statusCode == 201) {
         final data = response.data;
@@ -145,4 +147,17 @@ class SyncApiClient {
       rethrow;
     }
   }
+
+  /// Removed accounts the server can bring back.
+  Future<List<Map<String, dynamic>>> removedAccounts() async {
+    final response = await _dio.get('/accounts/removed');
+    return (response.data as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+  }
+
+  /// Restores an account and the transactions deleted along with it. They
+  /// arrive on this phone with the next sync.
+  Future<void> restoreAccount(String serverId) => _dio.post(
+        '/accounts/${Uri.encodeComponent(serverId)}/restore',
+        options: Options(receiveTimeout: const Duration(seconds: 60)),
+      );
 }

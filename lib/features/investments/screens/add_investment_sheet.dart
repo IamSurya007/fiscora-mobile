@@ -1,465 +1,309 @@
-import 'dart:math' as math;
-
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:intl/intl.dart';
 import 'package:uuid/uuid.dart';
-import '../../../core/constants/app_colors.dart';
-import '../../../core/constants/app_text_styles.dart';
-import '../../../core/constants/app_spacing.dart';
+
+import '../../../core/services/amount_privacy.dart';
+import '../../../core/utils/dates.dart';
+import '../../../core/utils/money.dart';
+import '../../../core/widgets/app_controls.dart';
+import '../../../core/widgets/app_dialogs.dart';
+import '../../../core/widgets/app_fields.dart';
+import '../../../core/widgets/app_sheet.dart';
+import '../../../core/widgets/page_parts.dart';
+import '../../../core/widgets/sheet_form.dart';
+import '../investment_facts.dart';
+import '../investment_math.dart';
 import '../models/investment_model.dart';
 import '../services/investment_providers.dart';
-import 'package:fiscora/core/utils/money.dart';
+import 'investment_card.dart';
 
-/// SIP/MF: monthly compounding, contributions at the start of each month.
-/// RD: the simple-interest approximation banks quote for monthly deposits.
-double investmentMaturityValue({
-  required String type,
-  required double monthly,
-  required int months,
-  required double annualRatePct,
-}) {
-  if (monthly <= 0 || months <= 0) return 0;
-  final r = annualRatePct / (12 * 100);
-  if (r == 0) return monthly * months;
-  if (type == 'SIP' || type == 'MF') {
-    return monthly * ((math.pow(1 + r, months) - 1) / r) * (1 + r);
-  }
-  return monthly * months * (1 + r * (months + 1) / 2);
-}
-
-/// Adds months without rolling over: 31 Jan + 1 month = 28/29 Feb, not 3 Mar.
-DateTime addMonthsClamped(DateTime d, int months) {
-  final target = DateTime(d.year, d.month + months, 1);
-  final lastDay = DateTime(target.year, target.month + 1, 0).day;
-  return DateTime(target.year, target.month, d.day > lastDay ? lastDay : d.day);
-}
+export '../investment_facts.dart' show investmentTypes;
+export '../investment_math.dart';
 
 class AddInvestmentSheet extends ConsumerStatefulWidget {
   final Investment? investment;
   const AddInvestmentSheet({super.key, this.investment});
 
   @override
-  ConsumerState<AddInvestmentSheet> createState() =>
-      _AddInvestmentSheetState();
+  ConsumerState<AddInvestmentSheet> createState() => _AddInvestmentSheetState();
 }
 
-class _AddInvestmentSheetState extends ConsumerState<AddInvestmentSheet> {
-  final _nameController = TextEditingController();
-  final _monthlyController = TextEditingController();
-  final _institutionController = TextEditingController();
-  final _valueController = TextEditingController();
-  final _durationController = TextEditingController();
-  final _rateController = TextEditingController();
+class _AddInvestmentSheetState extends ConsumerState<AddInvestmentSheet> with SheetForm {
+  final _amount = TextEditingController();
+  final _name = TextEditingController();
+  final _months = TextEditingController();
+  final _rate = TextEditingController();
+  final _maturity = TextEditingController();
+  final _value = TextEditingController();
+  final _institution = TextEditingController();
 
   String _type = 'RD';
-  DateTime _startDate = DateTime.now();
-  bool _isSaving = false;
+
+  /// Paid in every month, or once. Comes from the record, not from its type: a
+  /// fund can be either.
+  bool _monthly = true;
+  DateTime _start = appNow();
+  bool _showMore = false;
+  final _id = const Uuid().v4();
+  late final String _opened;
+  late final String _openedMath;
+
+  bool get _isMarket => _type == 'SIP' || _type == 'MF';
+  bool get _asksValue => (_type != 'RD' && _type != 'FD') || widget.investment?.currentValue != null;
 
   @override
   void initState() {
     super.initState();
+    // Saving starts from the record as it is then, so keep it up to date.
+    ref.listenManual(investmentsStreamProvider, (_, _) {});
     final inv = widget.investment;
     if (inv != null) {
-      _nameController.text = inv.name;
-      _monthlyController.text = inv.monthlyAmount == inv.monthlyAmount.toInt()
-          ? inv.monthlyAmount.toInt().toString()
-          : inv.monthlyAmount.toString();
-      _institutionController.text = inv.institution;
-      _valueController.text = inv.currentValue?.toStringAsFixed(0) ?? '';
-      _durationController.text = inv.durationMonths.toString();
-      _type = inv.type;
-      _startDate = inv.startDate;
-
-      final principal = inv.monthlyAmount * inv.durationMonths;
-      if (principal > 0 && inv.durationMonths > 0) {
-        final ratio = inv.maturityAmount / principal;
-        final r = (ratio - 1) * 2 / (inv.durationMonths + 1);
-        final rate = r * 12 * 100;
-        _rateController.text = rate > 0 ? rate.toStringAsFixed(1) : '7.0';
-      } else {
-        _rateController.text = '7.0';
-      }
+      _type = inv.kind;
+      _monthly = inv.isMonthly;
+      final amount = _monthly ? inv.monthlyAmount : inv.principal;
+      _amount.text = amount > 0 ? amountInput(amount) : '';
+      _name.text = inv.name;
+      _institution.text = inv.institution;
+      _value.text = inv.currentValue == null ? '' : amountInput(inv.currentValue!);
+      _maturity.text = !_monthly && inv.knownMaturityAmount != null ? amountInput(inv.maturityAmount) : '';
+      _months.text = inv.durationMonths > 0 ? '${inv.durationMonths}' : '';
+      _start = inv.startDate;
+      final rate = _isMarket
+          ? inv.estimateRate
+          : investmentRate(type: _type, monthly: inv.monthlyAmount, months: inv.durationMonths, maturity: inv.maturityAmount);
+      if (rate != null) _rate.text = amountRate(rate);
+      _showMore = inv.institution.isNotEmpty;
     }
+    _openedMath = _math();
+    _opened = _snapshot();
   }
 
   @override
   void dispose() {
-    _nameController.dispose();
-    _monthlyController.dispose();
-    _institutionController.dispose();
-    _valueController.dispose();
-    _durationController.dispose();
-    _rateController.dispose();
+    for (final c in [_amount, _name, _months, _rate, _maturity, _value, _institution]) {
+      c.dispose();
+    }
     super.dispose();
   }
 
-  double _calcMaturity() {
-    final monthly = double.tryParse(_monthlyController.text) ?? 0;
-    final months = int.tryParse(_durationController.text) ?? 0;
-    final rate = double.tryParse(_rateController.text) ?? 7.0;
-    if (monthly <= 0 || months <= 0) return 0;
-    return investmentMaturityValue(type: _type, monthly: monthly, months: months, annualRatePct: rate);
+  /// What the maturity amount is worked out from.
+  String _math() => [_type, _monthly, _amount.text, _maturity.text, _months.text, _rate.text].join('|');
+  String _snapshot() => [_math(), _name.text, _institution.text, _value.text, _start].join('|');
+
+  int get _duration => int.tryParse(_months.text.trim()) ?? 0;
+
+  /// What a monthly plan comes to. A recurring deposit counts on 7% when no
+  /// rate is given; for a SIP or fund that would be a guess, so there is none.
+  double _planTotal(double monthly) {
+    final typed = _rate.text.trim().isEmpty ? null : parseRate(_rate.text);
+    final rate = typed ?? (_isMarket ? 0 : 7);
+    return investmentMaturityValue(type: _type, monthly: monthly, months: _duration, annualRatePct: rate.toDouble());
   }
 
-  Future<void> _pickStartDate() async {
-    final picked = await showDatePicker(
-      context: context,
-      initialDate: _startDate,
-      firstDate: DateTime(2000),
-      lastDate: DateTime(2100),
-      builder: (context, child) => Theme(
-        data: Theme.of(context).copyWith(
-          colorScheme: const ColorScheme.light(
-            primary: AppColors.primaryNavy,
-            onPrimary: Colors.white,
-          ),
-        ),
-        child: child!,
-      ),
+  Future<void> _pickType() async {
+    final picked = await pickOption<String>(
+      context,
+      title: 'Type',
+      selected: _type,
+      options: [for (final e in investmentTypes.entries) PickOption(e.key, e.value)],
     );
-    if (picked != null) {
-      setState(() => _startDate = picked);
-    }
+    if (picked == null || !mounted || picked.value == _type) return;
+    setState(() {
+      _type = picked.value;
+      if (_type != 'MF') _monthly = _type == 'RD' || _type == 'SIP';
+    });
   }
 
   Future<void> _save() async {
-    final name = _nameController.text.trim();
-    final monthlyText = _monthlyController.text.trim();
-    final durationText = _durationController.text.trim();
-    if (name.isEmpty || monthlyText.isEmpty || durationText.isEmpty) return;
+    if (saving) return;
+    final amount = parseAmount(_amount.text) ?? 0;
+    final value = !_asksValue || _value.text.trim().isEmpty ? null : parseAmount(_value.text);
+    final typedMaturity = _maturity.text.trim().isEmpty ? 0.0 : parseAmount(_maturity.text);
+    final ok = check({
+      if (amount <= 0) 'amount': 'Enter an amount, such as 5,000',
+      if (_name.text.trim().isEmpty) 'name': 'Enter a name',
+      if (_duration <= 0 || _duration > 600) 'months': 'Enter 1 to 600 months',
+      if (_monthly && _rate.text.trim().isNotEmpty && parseRate(_rate.text) == null) 'rate': 'Enter a rate, such as 7.5',
+      if (!_monthly && typedMaturity == null) 'maturity': 'Enter an amount, or leave it empty',
+      if (_asksValue && _value.text.trim().isNotEmpty && value == null) 'value': 'Enter an amount, or leave it empty',
+    });
+    if (!ok) return;
 
-    final monthly = double.tryParse(monthlyText) ?? 0;
-    final duration = int.tryParse(durationText) ?? 0;
-    final principal = monthly * duration;
-    final maturity = _calcMaturity();
-    final maturityDate = addMonthsClamped(_startDate, duration);
-
-    Navigator.pop(context);
-
-    final inv = widget.investment;
-    if (inv != null) {
-      // EDIT MODE
-      final updated = inv.copyWith(
-        type: _type,
-        name: name,
-        monthlyAmount: monthly,
-        principal: principal,
-        maturityAmount: maturity > 0 ? maturity : principal,
-        durationMonths: duration,
-        startDate: _startDate,
-        maturityDate: maturityDate,
-        institution: _institutionController.text.trim(),
-        currentValue: double.tryParse(_valueController.text.replaceAll(',', '')),
-      );
-      ref
-          .read(investmentNotifierProvider.notifier)
-          .updateInvestment(updated);
+    final old = widget.investment == null ? null : liveInvestment(ref, widget.investment!);
+    final double principal, maturity;
+    if (old != null && _math() == _openedMath) {
+      // Renaming must not recalculate figures that were set elsewhere.
+      principal = old.principal;
+      maturity = old.maturityAmount;
+    } else if (_monthly) {
+      principal = amount * _duration;
+      maturity = _planTotal(amount);
     } else {
-      // ADD MODE
-      final investment = Investment(
-        id: const Uuid().v4(),
-        type: _type,
-        name: name,
-        monthlyAmount: monthly,
-        principal: principal,
-        maturityAmount: maturity > 0 ? maturity : principal,
-        durationMonths: duration,
-        startDate: _startDate,
-        maturityDate: maturityDate,
-        institution: _institutionController.text.trim(),
-        currentValue: double.tryParse(_valueController.text.replaceAll(',', '')),
-      );
-      ref
-          .read(investmentNotifierProvider.notifier)
-          .addInvestment(investment);
+      principal = amount;
+      maturity = typedMaturity! > 0 ? typedMaturity : amount;
+    }
+    final day = ist(_start);
+    final end = addMonthsClamped(DateTime(day.year, day.month, day.day), _duration);
+    final sameDates = old != null && old.startDate == _start && old.durationMonths == _duration;
+    final investment = Investment(
+      id: old?.id ?? _id,
+      type: _type,
+      name: _name.text.trim(),
+      monthlyAmount: _monthly ? amount : 0,
+      principal: principal,
+      maturityAmount: maturity,
+      durationMonths: _duration,
+      startDate: _start,
+      maturityDate: sameDates ? old.maturityDate : fromIst(end.year, end.month, end.day),
+      institution: _institution.text.trim(),
+      // Empty means there is none, also when there was one before.
+      currentValue: value,
+    );
+    final notifier = ref.read(investmentNotifierProvider.notifier);
+    if (await store(() => old != null ? notifier.updateInvestment(investment) : notifier.addInvestment(investment)) &&
+        mounted) {
+      showAppToast(context, old != null ? 'Investment updated' : 'Investment added');
+      Navigator.pop(context);
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final bottom = MediaQuery.of(context).viewInsets.bottom;
-    final monthly = double.tryParse(_monthlyController.text) ?? 0;
-    final duration = int.tryParse(_durationController.text) ?? 0;
-    final maturity = _calcMaturity();
-
-    return Container(
-      decoration: const BoxDecoration(
-        color: AppColors.cardSurface,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-      ),
-      padding: EdgeInsets.fromLTRB(
-        AppSpacing.screenPadding,
-        AppSpacing.md,
-        AppSpacing.screenPadding,
-        bottom + AppSpacing.lg,
-      ),
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Center(
-              child: Container(
-                width: 40,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: AppColors.borderLight,
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-            ),
-            const SizedBox(height: AppSpacing.md),
-            Text(widget.investment != null ? 'Edit Investment' : 'Add Investment', style: AppTextStyles.h2),
-            const SizedBox(height: AppSpacing.md),
-
-            // Type
-            Row(
-              children: ['RD', 'SIP', 'MF'].map((t) {
-                final sel = _type == t;
-                return Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: GestureDetector(
-                    onTap: () => setState(() => _type = t),
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 150),
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 18, vertical: 10),
-                      decoration: BoxDecoration(
-                        color: sel
-                            ? AppColors.incomeGreen
-                            : AppColors.inputFill,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(
-                            color: sel
-                                ? AppColors.incomeGreen
-                                : AppColors.borderLight),
-                      ),
-                      child: Text(
-                        t,
-                        style: AppTextStyles.label.copyWith(
-                          color: sel ? Colors.white : AppColors.primaryNavy,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                  ),
-                );
-              }).toList(),
-            ),
-            const SizedBox(height: AppSpacing.md),
-
-            _Field(
-                controller: _nameController,
-                label: 'Name',
-                hint: 'e.g. SBI RD - Emergency Fund'),
-            const SizedBox(height: AppSpacing.sm),
-            _Field(
-                controller: _institutionController,
-                label: 'Institution',
-                hint: 'e.g. State Bank of India'),
-            const SizedBox(height: AppSpacing.sm),
-            _Field(
-                controller: _valueController,
-                label: 'Current value ₹ (optional)',
-                hint: 'Latest value from your statement',
-                keyboardType: const TextInputType.numberWithOptions(decimal: true)),
-            const SizedBox(height: AppSpacing.sm),
-            Row(
-              children: [
-                Expanded(
-                  child: _Field(
-                    controller: _monthlyController,
-                    label: 'Monthly ₹',
-                    hint: '5000',
-                    keyboardType: TextInputType.number,
-                    onChanged: (_) => setState(() {}),
-                  ),
-                ),
-                const SizedBox(width: AppSpacing.sm),
-                Expanded(
-                  child: _Field(
-                    controller: _durationController,
-                    label: 'Duration (months)',
-                    hint: '12',
-                    keyboardType: TextInputType.number,
-                    onChanged: (_) => setState(() {}),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: AppSpacing.sm),
-            _Field(
-              controller: _rateController,
-              label: 'Interest Rate % (default 7%)',
-              hint: '7.0',
-              keyboardType: TextInputType.number,
-              onChanged: (_) => setState(() {}),
-            ),
-            const SizedBox(height: AppSpacing.sm),
-
-            // Start Date Selector
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('Start Date', style: AppTextStyles.label),
-                const SizedBox(height: AppSpacing.xs),
-                GestureDetector(
-                  onTap: _pickStartDate,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md, vertical: 12),
-                    decoration: BoxDecoration(
-                      color: AppColors.inputFill,
-                      borderRadius: BorderRadius.circular(AppSpacing.chipRadius),
-                      border: Border.all(color: AppColors.borderLight),
-                    ),
-                    child: Row(
-                      children: [
-                        const Icon(Icons.calendar_today_rounded, size: 18, color: AppColors.primaryNavy),
-                        const SizedBox(width: AppSpacing.sm),
-                        Text(
-                          DateFormat('d MMM yyyy').format(_startDate),
-                          style: AppTextStyles.bodyMedium,
-                        ),
-                        const Spacer(),
-                        const Icon(Icons.arrow_drop_down_rounded, color: AppColors.primaryNavy),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
-
-            // Maturity preview
-            if (monthly > 0 && duration > 0) ...[
-              const SizedBox(height: AppSpacing.md),
-              Container(
-                padding: const EdgeInsets.all(AppSpacing.cardPadding),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFE8F5E9),
-                  borderRadius: BorderRadius.circular(AppSpacing.chipRadius),
-                  border: Border.all(
-                      color: AppColors.incomeGreen.withValues(alpha: 0.2)),
-                ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text('Principal',
-                            style: AppTextStyles.caption
-                                .copyWith(color: AppColors.incomeGreen)),
-                        Text(
-                          '₹${const MoneyFormat().format(monthly * duration)}',
-                          style: AppTextStyles.h3.copyWith(
-                              color: AppColors.incomeGreen),
-                        ),
-                      ],
-                    ),
-                    const Icon(Icons.arrow_forward_rounded,
-                        color: AppColors.incomeGreen, size: 18),
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        Text('Maturity',
-                            style: AppTextStyles.caption
-                                .copyWith(color: AppColors.incomeGreen)),
-                        Text(
-                          '₹${const MoneyFormat().format(maturity.round())}',
-                          style: AppTextStyles.h3.copyWith(
-                              color: AppColors.incomeGreen),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ],
-
-            const SizedBox(height: AppSpacing.lg),
-            SizedBox(
-              width: double.infinity,
-              height: 54,
-              child: ElevatedButton(
-                onPressed: _isSaving ? null : _save,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppColors.primaryNavy,
-                  foregroundColor: Colors.white,
-                  elevation: 0,
-                  shape: RoundedRectangleBorder(
-                    borderRadius:
-                        BorderRadius.circular(AppSpacing.cardRadius),
-                  ),
-                ),
-                child: _isSaving
-                    ? const SizedBox(
-                        width: 20,
-                        height: 20,
-                        child: CircularProgressIndicator(
-                            strokeWidth: 2, color: Colors.white),
-                      )
-                    : Text(widget.investment != null ? 'Save Changes' : 'Save Investment',
-                        style: AppTextStyles.buttonText),
-              ),
-            ),
-          ],
-        ),
+    final monthsField = at(
+      'months',
+      AppTextField(
+        label: 'Months',
+        controller: _months,
+        focusNode: focusOf('months'),
+        hint: 'Such as 12',
+        keyboardType: TextInputType.number,
+        formatters: [FilteringTextInputFormatter.digitsOnly],
+        error: errors['months'],
+        onChanged: changed('months'),
       ),
     );
-  }
-}
+    final startField = SelectField.date(
+      label: 'Start date',
+      value: shortDate(_start),
+      onTap: () async {
+        final picked = await pickDay(context, initial: _start, last: DateTime(2100));
+        if (picked != null && mounted) setState(() => _start = picked);
+      },
+    );
+    final money = ref.watch(moneyProvider);
+    final rate = parseRate(_rate.text) ?? 0;
+    final plan = _monthly && _duration <= 600 ? _planTotal(parseAmount(_amount.text) ?? 0) : 0.0;
 
-class _Field extends StatelessWidget {
-  final TextEditingController controller;
-  final String label;
-  final String hint;
-  final TextInputType keyboardType;
-  final ValueChanged<String>? onChanged;
-
-  const _Field({
-    required this.controller,
-    required this.label,
-    required this.hint,
-    this.keyboardType = TextInputType.text,
-    this.onChanged,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(label, style: AppTextStyles.label),
-        const SizedBox(height: AppSpacing.xs),
-        TextField(
-          controller: controller,
-          keyboardType: keyboardType,
-          onChanged: onChanged,
-          style: AppTextStyles.bodyMedium,
-          decoration: InputDecoration(
-            hintText: hint,
-            hintStyle: AppTextStyles.caption,
-            filled: true,
-            fillColor: AppColors.inputFill,
-            contentPadding: const EdgeInsets.symmetric(
-                horizontal: AppSpacing.md, vertical: 12),
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(AppSpacing.chipRadius),
-              borderSide: const BorderSide(color: AppColors.borderLight),
+    return AppSheet(
+      title: widget.investment != null ? 'Edit investment' : 'Add investment',
+      busy: saving,
+      isDirty: () => _snapshot() != _opened,
+      footer: footer(onSave: _save, label: widget.investment != null ? 'Save changes' : 'Save'),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SelectField(label: 'Type', value: investmentTypes[_type] ?? _type, onTap: _pickType),
+          if (_type == 'MF') ...[
+            const SizedBox(height: 8),
+            AppSegmented(
+              options: const [(true, 'Monthly'), (false, 'One-time')],
+              selected: _monthly,
+              onChanged: (v) => setState(() => _monthly = v),
             ),
-            enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(AppSpacing.chipRadius),
-              borderSide: const BorderSide(color: AppColors.borderLight),
-            ),
-            focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(AppSpacing.chipRadius),
-              borderSide:
-                  const BorderSide(color: AppColors.accent, width: 1.5),
+          ],
+          at(
+            'amount',
+            AmountField(
+              controller: _amount,
+              label: _monthly ? 'Amount each month in rupees' : 'Amount in rupees',
+              helper: _monthly ? 'Each month' : null,
+              focusNode: focusOf('amount'),
+              autofocus: widget.investment == null,
+              error: errors['amount'],
+              onChanged: changed('amount'),
             ),
           ),
-        ),
-      ],
+          fieldGap,
+          at(
+            'name',
+            AppTextField(
+              label: 'Name',
+              controller: _name,
+              focusNode: focusOf('name'),
+              hint: _isMarket ? 'Such as Flexi cap fund' : 'Such as SBI deposit',
+              capitalization: TextCapitalization.sentences,
+              error: errors['name'],
+              onChanged: changed('name'),
+            ),
+          ),
+          fieldGap,
+          FieldPair(
+            monthsField,
+            _monthly
+                ? at(
+                    'rate',
+                    AppTextField(
+                      label: _isMarket ? 'Expected rate' : 'Interest rate',
+                      controller: _rate,
+                      focusNode: focusOf('rate'),
+                      suffix: '% a year',
+                      helper: _isMarket ? 'No estimate if left empty.' : '7% if left empty.',
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      error: errors['rate'],
+                      onChanged: changed('rate'),
+                    ),
+                  )
+                : at(
+                    'maturity',
+                    AppTextField.amount(
+                      label: 'Maturity amount',
+                      controller: _maturity,
+                      focusNode: focusOf('maturity'),
+                      optional: true,
+                      hint: '',
+                      error: errors['maturity'],
+                      onChanged: changed('maturity'),
+                    ),
+                  ),
+          ),
+          fieldGap,
+          if (_asksValue)
+            FieldPair(
+              startField,
+              at(
+                'value',
+                AppTextField.amount(
+                  label: 'Current value',
+                  controller: _value,
+                  focusNode: focusOf('value'),
+                  optional: true,
+                  hint: '',
+                  error: errors['value'],
+                  textInputAction: TextInputAction.done,
+                  onChanged: changed('value'),
+                ),
+              ),
+            )
+          else
+            startField,
+          if (plan > 0 && (!_isMarket || rate > 0)) ...[
+            const SizedBox(height: 14),
+            QuietNote(_isMarket ? estimateText(money, plan, rate) : 'At maturity: ${money(plan.round())}'),
+          ],
+          const SizedBox(height: 4),
+          MoreDetails(open: _showMore, onTap: () => setState(() => _showMore = !_showMore)),
+          if (_showMore)
+            AppTextField(
+              label: 'Bank or provider',
+              controller: _institution,
+              optional: true,
+              hint: 'Such as SBI',
+              capitalization: TextCapitalization.words,
+              onChanged: (_) => setState(() {}),
+            ),
+        ],
+      ),
     );
   }
 }
