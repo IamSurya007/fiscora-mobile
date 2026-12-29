@@ -1,3 +1,10 @@
+# Fiscora Release Notes - v1.4.1+11
+
+## 🐛 Bug Fixes
+
+- Removed the blurred band above the bottom nav bar. Cards now show clearly as they scroll behind it.
+
+
 # Fiscora Release Notes - v1.4.0+10
 
 > Needs the `fiscora-api` release with account restore, which is already live.

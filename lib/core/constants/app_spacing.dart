@@ -15,8 +15,8 @@ class AppSpacing {
   /// Space between two cards.
   static const double cardGap = 12.0;
 
-  /// Space under the last item of a tab, so the floating nav bar, the add
-  /// button and the fade above it never cover it.
+  /// Space under the last item of a tab, so the floating nav bar and the add
+  /// button never cover it.
   static const double navClearance = 144.0;
 
   /// Card internal padding
