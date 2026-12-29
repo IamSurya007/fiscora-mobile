@@ -20,7 +20,8 @@ import 'sync_test_fakes.dart';
 
 /// Records and changes left on the phone by an earlier version of the app,
 /// which did not keep some fields the account has. Against the rules of the
-/// server deployed now, and of the next one, which leaves unsent fields alone.
+/// server deployed now, which leaves unsent fields alone, and of the one before
+/// it, which emptied them.
 void main() {
   late FakeSyncApiClient api;
   late RuleServer server;
@@ -114,9 +115,9 @@ void main() {
     await closeTestIsar(dir);
   });
 
-  for (final next in [false, true]) {
-    group(next ? 'the next server:' : 'the server as deployed:', () {
-      setUp(() => server.keepsUnsent = next);
+  for (final live in [false, true]) {
+    group(live ? 'the server as deployed:' : 'the server before 28 December:', () {
+      setUp(() => server.before28Dec = !live);
 
       for (final keys in [true, false]) {
         test('changes queued before the upgrade, ${keys ? 'with the fields empty' : 'without the fields'}', () async {
@@ -210,8 +211,7 @@ void main() {
     expect(api.pullCalls.where((t) => t == 'expense').length, lessThanOrEqualTo(2));
   });
 
-  test('the next server: a value set elsewhere meanwhile is kept, and reaches the phone', () async {
-    server.keepsUnsent = true;
+  test('a value set elsewhere meanwhile is kept, and reaches the phone', () async {
     server.editElsewhere('account', 'card', {'dueDay': null});
     pullFromStart();
     await sync();
@@ -224,16 +224,16 @@ void main() {
     expect((cardThere()['dueDay'], card().dueDay), (9, 9));
   });
 
-  test('the last 4 digits: never sent; only the next server keeps them', () async {
-    for (final next in [false, true]) {
-      server.keepsUnsent = next;
+  test('the last 4 digits: never sent; kept by the server as deployed', () async {
+    for (final live in [false, true]) {
+      server.before28Dec = !live;
       server.editElsewhere('account', 'card', {'accountNumberLast4': '4124'});
       pullFromStart();
       await sync();
-      await accounts.updateAccountBalance('card', next ? 1 : 2);
+      await accounts.updateAccountBalance('card', live ? 1 : 2);
       await sync();
       expect((server.log.last.payload as Map).containsKey('accountNumberLast4'), isFalse);
-      expect(cardThere()['accountNumberLast4'], next ? '4124' : '', reason: 'next server: $next');
+      expect(cardThere()['accountNumberLast4'], live ? '4124' : '', reason: 'as deployed: $live');
     }
   });
 }

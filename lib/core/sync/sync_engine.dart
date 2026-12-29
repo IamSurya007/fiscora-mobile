@@ -80,7 +80,11 @@ class SyncEngine {
 
   /// Makes [instance] return [engine] (null resets it), for tests.
   @visibleForTesting
-  static set instanceForTesting(SyncEngine? engine) => _instance = engine;
+  static set instanceForTesting(SyncEngine? engine) {
+    // A sync the old one still had planned must not run in the next test.
+    if (!identical(engine, _instance)) _instance?.suspend();
+    _instance = engine;
+  }
 
   static SyncEngine get instance {
     if (_instance == null) {

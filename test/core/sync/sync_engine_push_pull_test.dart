@@ -95,7 +95,7 @@ void main() {
       seedExpense('good2');
       api.onPush = (type, ops) async {
         if (ops.any((o) => o['clientId'] == 'bad')) throw httpError(400);
-        return [for (final o in ops) applied(o['clientId'] as String)];
+        return api.server.push(type, ops);
       };
 
       await engine.pushPendingOutbox();
