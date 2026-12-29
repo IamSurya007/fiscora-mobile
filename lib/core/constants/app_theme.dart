@@ -118,6 +118,8 @@ ThemeData buildAppTheme() => ThemeData(
       iconButtonTheme: const IconButtonThemeData(
         style: ButtonStyle(
           minimumSize: WidgetStatePropertyAll(Size(44, 44)),
+          // Room for the 32 profile picture inside the same 44.
+          padding: WidgetStatePropertyAll(EdgeInsets.all(6)),
           iconSize: WidgetStatePropertyAll(20),
           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
         ),

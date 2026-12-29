@@ -40,7 +40,7 @@ void main() {
       for (final o in ops) {
         sent['$type:${o['clientId']}'] = 1;
       }
-      return [for (final o in ops) applied(o['clientId'] as String)];
+      return api.server.push(type, ops);
     };
     await SyncEngine.instance.syncNow();
 
@@ -57,7 +57,7 @@ void main() {
     var calls = 0;
     api.onPush = (type, ops) async {
       if (++calls > 1) throw offline();
-      return [for (final o in ops) applied(o['clientId'] as String)];
+      return api.server.push(type, ops);
     };
     await SyncEngine.instance.syncNow();
     expect(calls, 2);
@@ -73,10 +73,10 @@ void main() {
     final during = <(SyncCardState, int)>[];
     var done = false;
     api.onPush = (type, ops) async {
-      if (done) return [for (final o in ops) applied(o['clientId'] as String)];
+      if (done) return api.server.push(type, ops);
       await Future<void>.delayed(const Duration(milliseconds: 50));
       during.add((seen.last.state, seen.last.waiting));
-      return [for (final o in ops) applied(o['clientId'] as String)];
+      return api.server.push(type, ops);
     };
     await SyncEngine.instance.syncNow();
     done = true;
@@ -95,7 +95,7 @@ void main() {
     var card = await SyncEngine.instance.watchOverview().first;
     expect((card.state, card.waiting), (SyncCardState.failed, 1));
 
-    api.onPush = (type, ops) async => [for (final o in ops) applied(o['clientId'] as String)];
+    api.onPush = api.server.push;
     await SyncEngine.instance.syncNow();
     card = await SyncEngine.instance.watchOverview().first;
     expect(outbox(), isEmpty);

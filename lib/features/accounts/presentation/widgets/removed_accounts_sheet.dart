@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:intl/intl.dart';
 
 import '../../../../core/providers/repository_providers.dart';
 import '../../../../core/sync/sync_engine.dart';
@@ -85,7 +84,7 @@ class _RemovedAccountsSheetState extends ConsumerState<RemovedAccountsSheet> {
 
   static String _transactions(Map<String, dynamic> account) {
     final n = (account['transactionCount'] as num?)?.toInt() ?? 0;
-    return n == 1 ? '1 transaction' : '${NumberFormat('#,##,##0', 'en_IN').format(n)} transactions';
+    return n == 1 ? '1 transaction' : '$n transactions';
   }
 
   @override

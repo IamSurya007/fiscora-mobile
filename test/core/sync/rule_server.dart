@@ -1,6 +1,8 @@
 import 'dart:convert';
 
-/// The server as deployed (fiscora-api origin/master, src/sync/sync.service.ts),
+import 'package:fiscora/features/categories/services/category_resolver.dart';
+
+/// The server as deployed (fiscora-api master 285e6c83, src/sync/sync.service.ts),
 /// kept in memory: same field mapping, version checks, replays, conflicts,
 /// deletes and paging. An "accept everything" fake hid lost edits, so tests
 /// that push something should use this one.
@@ -20,14 +22,42 @@ class RuleServer {
   /// What the server would send for a record.
   Map<String, dynamic> payload(String type, String clientId) => _payload(type, row(type, clientId)!);
 
-  /// An edit made on the web or another phone.
-  /// The next server version leaves a field alone that was not sent; the one
-  /// deployed now empties these.
-  bool keepsUnsent = false;
-  static bool _leftOut(String key, Map<String, dynamic> p) =>
-      const {'transferAccountId', 'statementDay', 'dueDay', 'accountNumberLast4', 'institution'}.contains(key) &&
-      !p.containsKey(key);
+  /// Act as the server did before 28 December 2026 (816f836): it empties or
+  /// resets a field the phone leaves out.
+  bool before28Dec = false;
 
+  // SENT_AS: sent under another name too, or worked out from it.
+  static const _sentAs = {
+    'category': ['category', 'categoryId'],
+    'categoryId': ['categoryId', 'category'],
+    'subcategoryId': ['subcategoryId', 'categoryId', 'category'],
+    'subcategory': ['subcategory', 'categoryId', 'category'],
+  };
+  static const _timeDefaults = ['date', 'startDate', 'maturityDate', 'valueUpdatedAt'];
+
+  /// onlySent: what of the mapped [fields] a change may touch.
+  void _onlySent(String type, Map<String, Object?> fields, Map<String, dynamic> p, ServerRow r) {
+    if (before28Dec) return;
+    fields.removeWhere((k, _) => !(_sentAs[k] ?? [k]).any(p.containsKey));
+    if (type == 'account' && _empty(fields['accountNumberLast4'])) fields.remove('accountNumberLast4');
+    if (type == 'expense') {
+      fields['needsReview'] = p['needsReview'] == true;
+      final to = r.fields['transferAccountId'];
+      if (!_empty(to) && !p.containsKey('transferAccountId')) {
+        final now = {...r.fields, ...fields};
+        if ('${now['categoryId']}'.split('.').first != 'transfers' || now['accountId'] == to) {
+          fields['transferAccountId'] = null;
+        }
+      }
+    }
+    if (type == 'investment' && fields.containsKey('currentValue') && _empty(p['valueUpdatedAt'])) {
+      if (fields['currentValue'] != r.fields['currentValue']) {
+        fields['valueUpdatedAt'] = fields['currentValue'] == null ? null : _tick();
+      }
+    }
+  }
+
+  /// An edit made on the web or another phone.
   void editElsewhere(String type, String clientId, Map<String, Object?> fields) {
     final r = row(type, clientId)!;
     r.fields.addAll(fields);
@@ -164,7 +194,7 @@ class RuleServer {
     final fields = _fields(type, p)
       ..remove('id')
       ..removeWhere((_, v) => v is _NotSent);
-    if (keepsUnsent) fields.removeWhere((k, _) => _leftOut(k, p));
+    _onlySent(type, fields, p, r);
     r.fields.addAll(fields);
     r.clientId = clientId;
     _touch(r);
@@ -192,9 +222,10 @@ class RuleServer {
   // hasDiverged: compares the mapped fields, never currentBalance.
   bool _diverged(String type, ServerRow r, Map<String, dynamic> p) {
     final incoming = _fields(type, p);
+    _onlySent(type, incoming, p, r);
     for (final MapEntry(:key, value: b) in incoming.entries) {
       if (!r.fields.containsKey(key) && key != 'id' || b is _NotSent) continue;
-      if (keepsUnsent && _leftOut(key, p)) continue;
+      if (!before28Dec && _timeDefaults.contains(key) && _empty(p[key])) continue;
       final a = key == 'id' ? r.id : r.fields[key];
       if (a is DateTime) {
         if (a.difference(b as DateTime? ?? DateTime.utc(1970)).inMilliseconds.abs() > 1000) return true;
@@ -227,13 +258,18 @@ class RuleServer {
     num number(String k) => _or(_toNum(p[k]), 0) as num;
     Object? sent(String k, [Object? Function(Object?)? as]) =>
         !p.containsKey(k) ? const _NotSent() : (p[k] == null || p[k] == '' ? null : (as == null ? p[k] : as(p[k])));
+    // An older app sends the category's name only.
+    final named = _empty(p['categoryId'])
+        ? CategoryResolver.fromLegacyName('${p['category'] ?? ''}', isCredit: (_toNum(p['amount']) ?? 0) < 0)
+        : null;
+    final nameOfId = CategoryResolver.systemById[named?.categoryId ?? p['categoryId']]?.name;
     final createdAt = p['createdAt'] == null ? const _NotSent() : _date(p['createdAt']);
     final fields = switch (type) {
       'expense' => {
           'amount': number('amount'),
-          'category': _or(p['category'], 'Other'),
-          'categoryId': _or(p['categoryId'], 'misc'),
-          'subcategoryId': orNull('subcategoryId'),
+          'category': _or(p['category'], nameOfId ?? 'Other'),
+          'categoryId': named?.categoryId ?? p['categoryId'],
+          'subcategoryId': named == null ? orNull('subcategoryId') : named.subcategoryId,
           'subcategory': orNull('subcategory'),
           'note': orNull('note'),
           'date': _date(p['date']) ?? _tick(),
@@ -316,9 +352,9 @@ class RuleServer {
         },
       'category_rule' => {
           'merchant': p['merchant'] ?? '',
-          'category': _or(p['category'], 'Other'),
-          'categoryId': _or(p['categoryId'], 'misc'),
-          'subcategoryId': orNull('subcategoryId'),
+          'category': _or(p['category'], nameOfId ?? 'Other'),
+          'categoryId': named?.categoryId ?? p['categoryId'],
+          'subcategoryId': named == null ? orNull('subcategoryId') : named.subcategoryId,
         },
       'category' => {
           'name': _or(p['name'], 'Category'),

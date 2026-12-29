@@ -164,7 +164,12 @@ void main() {
       ]) {
         await open(t);
         await tapText(t, chip);
-        final option = find.descendant(of: find.byType(AppSheet), matching: find.text(choice)).first;
+        final option = find.descendant(of: find.byType(AppSheet), matching: find.text(choice));
+        // Long lists build their rows as they come into view.
+        for (var i = 0; i < 20 && option.evaluate().isEmpty; i++) {
+          await t.drag(find.descendant(of: find.byType(AppSheet), matching: find.byType(Scrollable)).last, const Offset(0, -200));
+          await frames(t, 2);
+        }
         await t.ensureVisible(option);
         await t.pump();
         await t.tap(option);
@@ -525,7 +530,7 @@ void main() {
           final m = t.widget<Material>(material);
           if (m.shape is CircleBorder) continue;
           expect(m.shape, isA<StadiumBorder>(), reason: '${e.widget}');
-          expect(t.getSize(material).height, anyOf(32, 36, 44), reason: '${e.widget}');
+          expect(t.getSize(material).height, anyOf(32, 36, 44), reason: '${e.widget} ${find.descendant(of: find.byWidget(e.widget), matching: find.byType(Text)).evaluate()}');
         }
         for (final (type, height) in [(AppChip, 32.0), (AppSegmented<int>, 36.0)]) {
           for (final e in find.byType(type).evaluate()) {

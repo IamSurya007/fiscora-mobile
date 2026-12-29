@@ -90,7 +90,8 @@ void main() {
       expect(loan.outstanding, 10500);
       expect(loan.repaidFraction, closeTo(0.125, 1e-9));
       expect(loan.nextEmi?.dueDate, DateTime(2026, 2, 10));
-      expect(loan.nextDueDate, DateTime(2026, 2, 10));
+      // The moment that day starts in India, wherever the phone is.
+      expect(loan.nextDueDate?.toUtc(), DateTime.parse('2026-02-10T00:00:00+05:30'));
     });
 
     test('fully repaid has no next due', () {

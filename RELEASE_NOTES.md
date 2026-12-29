@@ -1,3 +1,33 @@
+# Fiscora Release Notes - v1.4.0+10
+
+> Needs the `fiscora-api` release with account restore, which is already live.
+
+## ✨ New
+
+### 🎨 New Look
+- **Every screen is redesigned:** cleaner cards for transactions, loans, investments and budgets, a simpler Profile, and a slim rounded nav bar with four tabs. Profile now opens from your picture on Home.
+- **Quicker forms.** Add an expense with an amount, a category and Save. Forms stay open if saving fails and ask before you lose changes.
+
+### ↩️ Undo and Restore
+- **Deleted something by mistake?** You have 8 seconds to tap Undo.
+- **Bring back a removed account** with its transactions: Home › Accounts › *Add* › *Restore a removed account*.
+
+## 🐛 Bug Fixes
+
+### 🔄 Sync
+- The app syncs when you reopen it, and you can pull down to refresh.
+- Changes upload in small batches, so a long queue no longer holds up everything behind it.
+- Editing something several times before it syncs keeps your latest change.
+- Entries added on the web now appear on the phone.
+
+### 🏦 Accounts
+- Setting a balance on a removed account now tells you, instead of appearing to save.
+- Editing an account no longer clears details that were set on the web.
+
+### 📱 Display
+- The status bar no longer stays white after you open the chat.
+
+
 # Fiscora Release Notes - v1.3.0+9
 
 > Deploy the matching `fiscora-api` (business cards, month review) before or with this release.

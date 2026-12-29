@@ -27,7 +27,7 @@ void main() {
 
   setUp(() async {
     dir = await openTestIsar();
-    api = FakeSyncApiClient()..onPush = (_, ops) async => [for (final o in ops) applied(o['clientId'] as String)];
+    api = FakeSyncApiClient();
     SyncEngine.instanceForTesting = SyncEngine.forTesting(api);
     await repo.addAccount(Account(
         id: 'sbi', name: 'SBI (xx4124)', institution: 'SBI', type: AccountType.bank_account, currentBalance: 0,
@@ -36,9 +36,7 @@ void main() {
     addTx('gone', 300);
     await SyncEngine.instance.syncNow();
     await repo.updateAccountBalance('sbi', 5000);
-    api.onPush = (_, ops) async => [
-          for (final o in ops) {...applied(o['clientId'] as String, version: 9, isDeleted: o['clientId'] == 'sbi')},
-        ];
+    api.server.deleteElsewhere('account', 'sbi');
     await SyncEngine.instance.syncNow();
   });
   tearDown(() async {
@@ -65,7 +63,7 @@ void main() {
     final sent = <String>[];
     api.onPush = (type, ops) async {
       sent.addAll([for (final o in ops) '$type ${o['operationType']} ${o['clientId']}']);
-      return [for (final o in ops) applied(o['clientId'] as String)];
+      return api.server.push(type, ops);
     };
     await SyncEngine.instance.syncNow();
 

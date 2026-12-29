@@ -226,22 +226,25 @@ class _AppShellState extends ConsumerState<AppShell>
     setState(() {
       _currentIndex = index;
       _showAdd = true;
+      _scrolling = ScrollDirection.idle;
     });
   }
 
   /// The add button leaves while the list scrolls down, so it never covers the
   /// row being read, and is back on the way up and at the end.
   bool _showAdd = true;
+  ScrollDirection _scrolling = ScrollDirection.idle;
 
   bool _onScroll(ScrollNotification n) {
     final m = n.metrics;
     if (m.axis != Axis.vertical || m.maxScrollExtent <= 0) return false;
+    // Said once per turn of the finger, before the list has moved.
+    if (n is UserScrollNotification) _scrolling = n.direction;
     bool? show;
-    if (m.extentAfter < 4 || m.extentBefore <= 0) {
+    if (m.extentAfter < 4 || m.extentBefore <= 0 || _scrolling == ScrollDirection.forward) {
       show = true;
-    } else if (n is UserScrollNotification) {
-      if (n.direction == ScrollDirection.reverse) show = false;
-      if (n.direction == ScrollDirection.forward) show = true;
+    } else if (_scrolling == ScrollDirection.reverse) {
+      show = false;
     }
     if (show != null && show != _showAdd) setState(() => _showAdd = show!);
     return false;
