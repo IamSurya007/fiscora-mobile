@@ -307,16 +307,14 @@ class _AppShellState extends ConsumerState<AppShell>
   }
 }
 
-/// What floats over the end of the list, above the bottom bar: the page fades
-/// out before it reaches the bar, so no line shows half behind it, and higher
-/// up while the add button is there, so the button never sits on an amount.
+/// The add button, floating over the list above the bottom bar. The list runs on
+/// behind both with nothing drawn over it: a fade there looked like a blur.
 class BottomEdge extends StatelessWidget {
   /// Whether the add button shows; null on a tab without one.
   final bool? add;
   const BottomEdge({super.key, required this.add});
 
   static const _gap = 12.0;
-  static const _fade = 20.0;
 
   @override
   Widget build(BuildContext context) {
@@ -326,31 +324,8 @@ class BottomEdge extends StatelessWidget {
     return ValueListenableBuilder(
       valueListenable: toastShowing(ScaffoldMessenger.of(context)),
       builder: (context, toast, _) {
-        final button = add != null && toast == null && (add! || MediaQuery.accessibleNavigationOf(context));
-        final solid = bar + (button || toast != null ? _gap + AddButton.size : 0);
         return Stack(
           children: [
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              child: IgnorePointer(
-                child: AnimatedContainer(
-                  key: const ValueKey('bottom-fade'),
-                  duration: motion(context, AppMotion.page),
-                  curve: AppMotion.curve,
-                  height: solid + _fade,
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [AppColors.pageBackground.withValues(alpha: 0), AppColors.pageBackground],
-                      stops: [0, _fade / (solid + _fade)],
-                    ),
-                  ),
-                ),
-              ),
-            ),
             if (add != null)
               Positioned(
                 right: AppSpacing.screenPadding + (spare > 0 ? spare : 0),

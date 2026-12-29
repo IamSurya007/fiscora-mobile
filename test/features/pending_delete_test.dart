@@ -144,14 +144,20 @@ void main() {
     await closeApp(t);
   });
 
-  testWidgets('MOB-03, MOB-07: the add button never sits on text, and a message takes its place', (t) async {
+  testWidgets('MOB-03, MOB-07: the list shows clearly down to the bar, and a message takes its place', (t) async {
     await open(t);
     void check(String when) {
-      final fade = t.getRect(find.byKey(const ValueKey('bottom-fade')));
       final button = t.getRect(find.byType(FloatingActionButton));
-      final shown = t.widget<AnimatedOpacity>(find.ancestor(of: find.byType(FloatingActionButton), matching: find.byType(AnimatedOpacity))).opacity == 1;
       final bar = t.getRect(find.byType(AppBottomNav));
-      expect(fade.top + 20, lessThanOrEqualTo(shown ? button.top : bar.top), reason: when);
+      expect(button.bottom, lessThanOrEqualTo(bar.top), reason: when);
+      // Nothing is painted over the list: no fade or band above the bar.
+      final painted = find.descendant(
+        of: find.byType(BottomEdge),
+        matching: find.byWidgetPredicate((w) => w is DecoratedBox || w is ColoredBox || w is ShaderMask || w is BackdropFilter),
+      );
+      for (final e in painted.evaluate()) {
+        expect(t.getSize(find.byWidget(e.widget)).width, lessThanOrEqualTo(AddButton.size), reason: when);
+      }
     }
 
     check('at the top');
