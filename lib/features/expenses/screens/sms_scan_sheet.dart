@@ -274,7 +274,7 @@ class _SmsScanSheetState extends ConsumerState<SmsScanSheet> {
           children: [
             if (_duplicates.contains(i))
               Text(
-                'Possible duplicate. You added the same amount by hand.',
+                'Possible duplicate. The same amount is already saved around this time.',
                 style: AppTextStyles.caption.copyWith(color: AppColors.warningText),
               ),
             // Banks write amounts in many ways, so a hidden message is hidden

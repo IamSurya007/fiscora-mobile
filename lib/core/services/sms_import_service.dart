@@ -34,9 +34,12 @@ class SmsImportService {
     return result;
   }
 
-  /// Keys of [txns] that look like something the user already typed in: a
-  /// manual entry for the same amount within a day. They may still be separate
-  /// payments, so the scan offers them unticked instead of dropping them.
+  /// Keys of [txns] that look like something already saved: a manual entry for
+  /// the same amount within a day, or any entry for it within minutes. The
+  /// second covers messages whose id no longer matches: ones saved by an old
+  /// build and edited since, or copied to a new phone without their sent time.
+  /// They may still be separate payments, so the scan offers them unticked
+  /// instead of dropping them.
   Future<Set<String>> possibleDuplicates(List<ParsedSms> txns) async {
     final result = <String>{};
     for (final txn in txns) {
@@ -45,10 +48,13 @@ class SmsImportService {
         date: txn.date,
         window: const Duration(days: 1),
       );
-      if (near.any((e) => e.source == 'manual')) result.add(txn.dedupKey);
+      final same = near.any((e) => e.source == 'manual' || e.date.difference(txn.date).abs() <= _sameMoment);
+      if (same) result.add(txn.dedupKey);
     }
     return result;
   }
+
+  static const _sameMoment = Duration(minutes: 3);
 
   /// A UPI app notification and a bank SMS for the same payment arrive
   /// within seconds of each other; this is how far apart they may be.

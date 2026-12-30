@@ -1,3 +1,11 @@
+# Fiscora Release Notes - v1.4.2+12
+
+## 🐛 Bug Fixes
+
+- **HDFC card payments made by UPI are now captured.** Messages that start "Txn Rs.54.00" were ignored.
+- **Scan SMS no longer ticks payments you may already have.** If the same amount is already saved around the same time, it is marked as a possible duplicate and left unticked.
+
+
 # Fiscora Release Notes - v1.4.1+11
 
 ## 🐛 Bug Fixes
