@@ -512,10 +512,11 @@ class SmsParserService {
   static final _creditHints =
       RegExp(r'\b(?:refund|refunded|reversed|reversal|received(?!\s+by\b)|deposited)\b');
   static final _cashback = RegExp(r'\b(?:got|earned|added|won)\b[^.\n]*\bcashback\b|\bcashback\b[^.\n]*\b(?:added|earned|processed)\b');
-  static final _debitHints = _words([
-    'sent', 'paid', 'spent', 'charged', 'withdrawn', 'withdrawal', 'transferred', 'txnd',
-    'txn of', 'purchase of', 'payment of', 'transfer to', 'money transfer', 'used at',
-  ]);
+  // HDFC cards paid by UPI say only "Txn Rs.54.00 On HDFC Bank Card 1234".
+  static final _debitHints = RegExp(
+    r'\b(?:sent|paid|spent|charged|withdrawn|withdrawal|transferred|txnd|txn of|purchase of|payment of|transfer to|money transfer|used at)\b'
+    r'|\b(?:txn|transaction)\s+(?:of\s+)?(?:rs|inr|₹)',
+  );
 
   /// true = debit, false = credit, null = no money moved.
   ///

@@ -142,7 +142,7 @@ class SmsReceiver : BroadcastReceiver() {
 
     private companion object {
         const val UNKNOWN_MERCHANT = "Unknown Merchant"
-        val MOVEMENT = Regex("\\b(?:debited|credited|deducted|debit|credit|dr\\.?|cr\\.?|sent|received|paid|spent|charged|withdrawn|withdrawal|deposited|transferred|transfer|refund|refunded|reversed|txn|payment|purchase)\\b")
+        val MOVEMENT = Regex("\\b(?:debited|credited|deducted|debit|credit|dr\\.?|cr\\.?|sent|received|paid|spent|charged|withdrawn|withdrawal|deposited|transferred|transfer|refund|refunded|reversed|txn|transaction|payment|purchase)\\b")
         val HYPOTHETICAL = Regex("\\b(?:will|shall|would|may|can|to) (?:be|get) (?:auto[ -]?)?(?:debited|deducted|charged|credited|reversed|refunded|paid)\\b|\\bnot (?:been )?(?:debited|deducted|credited)\\b")
         val PAYEE = Regex("\\b(?:to|at|towards)\\s+(?:vpa\\s+)?([^\\n;,(]+?)(?=\\s+(?:on|ref|refno|via|from|using|upi|avl|bal|for)\\b|\\.(?:\\s|$)|[\\n;,(]|$)", RegexOption.IGNORE_CASE)
         val PAYER = Regex("\\b(?:from|by)\\s+(?:vpa\\s+)?([^\\n;,(]+?)(?=\\s+(?:on|ref|refno|via|to|using|upi|avl|bal|for)\\b|\\.(?:\\s|$)|[\\n;,(]|$)", RegexOption.IGNORE_CASE)
@@ -165,7 +165,7 @@ class SmsReceiver : BroadcastReceiver() {
         val STRONG_DEBIT = words("debited", "debit of", "debit by", "deducted")
         val STRONG_CREDIT = words("credited", "credit of", "credit by")
         val CREDIT_HINTS = words("refund", "refunded", "reversed", "reversal", "received", "deposited")
-        val DEBIT_HINTS = words("sent", "paid", "spent", "charged", "withdrawn", "withdrawal", "purchase", "txn of", "payment of", "used at")
+        val DEBIT_HINTS = Regex("\\b(?:sent|paid|spent|charged|withdrawn|withdrawal|purchase|txn of|payment of|used at)\\b|\\b(?:txn|transaction)\\s+(?:of\\s+)?(?:rs|inr|₹)")
 
         val AMOUNT_PATTERN = Regex("(?:\\b(?:rs|inr|rupees?)|₹)\\.?\\s*:?\\s*([0-9][0-9,]*(?:\\.[0-9]+)?)", RegexOption.IGNORE_CASE)
         val BALANCE_LABEL = Regex("(?:bal(?:ance)?|limit|lmt)[^0-9]{0,12}$", RegexOption.IGNORE_CASE)
